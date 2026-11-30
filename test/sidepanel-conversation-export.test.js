@@ -8,7 +8,7 @@ const sample = { title: 'Long conversation', scope: 'complete', messages: [
   { role: 'assistant', markdown: '## Answer\n\nBody beyond the focused chapter', text: 'Answer\n\nBody beyond the focused chapter' }
 ] };
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-function setup({ onRead = async () => sample, copy, download, unlimited = false, locale = 'en' } = {}) {
+function setup({ onRead = async () => sample, copy, download, unlimited = false, locale = 'en', onQuota = async () => ({ locked: false }), onUpgrade } = {}) {
   const dom = new JSDOM('<body></body>', { pretendToBeVisual: true });
   const { window: win } = dom; const doc = win.document;
   const copied = [], downloads = [], blobs = [];
@@ -17,7 +17,7 @@ function setup({ onRead = async () => sample, copy, download, unlimited = false,
   Object.defineProperty(win.navigator, 'clipboard', { value: { writeText: copy || (async text => copied.push(text)) } });
   win.URL.createObjectURL = blob => { blobs.push(blob); return 'blob:export'; };
   win.URL.revokeObjectURL = () => {};
-  const control = createSidepanelConversationExport({ document: doc, locale, onRead, hasUnlimitedExports: () => unlimited, onDownload: download || (async ({filename}) => { downloads.push(filename); return {ok:true}; }) });
+  const control = createSidepanelConversationExport({ document: doc, locale, onRead, onQuota, onUpgrade, hasUnlimitedExports: () => unlimited, onDownload: download || (async ({filename}) => { downloads.push(filename); return {ok:true}; }) });
   doc.body.append(control.element); control.update({ key: 'chat-1', enabled: true, complete: true });
   return { dom, doc, win, control, copied, downloads, blobs };
 }
@@ -151,20 +151,60 @@ test('changing conversation cancels pending reads and closes export of the prior
   } finally { s.dom.window.close(); }
 });
 
-test('daily limit explains local reset and leaves prompt copy available', async () => {
-  const s = setup({download: async () => ({ok:false,error:'export_limit_reached'})});
+test('a rejected download opens the limit dialog and waiting keeps the prompt available', async () => {
+  const s = setup({ download: async () => ({ ok: false, error: 'export_limit_reached' }) });
   try {
     s.doc.querySelector('.conversation-copy-button').click(); await settle();
     const dialog = s.doc.querySelector('dialog[open]');
-    assert.match(dialog.textContent, /local midnight/);
     dialog.querySelector('.conversation-export-save').click(); await settle();
-    assert.match(dialog.querySelector('[role="alert"]').textContent, /3 free exports/);
+    const confirmation = dialog.querySelector('dialog.conversation-export-limit[open]');
+    assert.ok(confirmation);
+    confirmation.querySelector('button').click();
+    assert.ok(dialog.open);
     dialog.querySelector('.conversation-export-copy-prompt').click(); await settle();
-    assert.equal(s.copied.length, 1);
-    assert.equal(s.copied[0], dialog.querySelector('.conversation-export-prompt').textContent);
+    assert.deepEqual(s.copied, [dialog.querySelector('.conversation-export-prompt').textContent]);
   } finally { s.dom.window.close(); }
 });
 
+for (const [locale, wait, upgrade] of [
+  ['en', 'Wait until tomorrow', 'Unlock Pro now'],
+  ['zh', '明天再试', '现在解锁 Pro']
+]) {
+  test(`an open export dialog follows quota changes and opens the upgrade page (${locale})`, async () => {
+    let locked = false;
+    let upgrades = 0;
+    const s = setup({ locale, onQuota: async () => ({ locked, resetAt: Date.now() + 86400000 }), onUpgrade: () => { upgrades++; } });
+    try {
+      s.doc.querySelector('.conversation-copy-button').click(); await settle();
+      const dialog = s.doc.querySelector('dialog[open]');
+      const save = dialog.querySelector('.conversation-export-save');
+      assert.equal(save.querySelector('.conversation-export-lock'), null);
+      locked = true;
+      await s.control.refreshQuota();
+      assert.ok(save.querySelector('.conversation-export-lock'));
+      dialog.querySelector('[data-format="html"]').click();
+      save.click(); await settle();
+      const confirm = () => dialog.querySelector('dialog.conversation-export-limit[open]');
+      assert.deepEqual([...confirm().querySelectorAll('button')].map(button => button.textContent), [wait, upgrade]);
+      confirm().querySelector('button').click();
+      assert.equal(confirm(), null);
+      assert.ok(dialog.open);
+      assert.equal(dialog.querySelector('[data-format="html"]').getAttribute('aria-pressed'), 'true');
+      assert.equal(upgrades, 0);
+      locked = false;
+      await s.control.refreshQuota();
+      assert.equal(save.querySelector('.conversation-export-lock'), null);
+      locked = true;
+      await s.control.refreshQuota();
+      save.click(); await settle();
+      [...confirm().querySelectorAll('button')].find(button => button.textContent === upgrade).click();
+      assert.equal(s.doc.querySelector('dialog[open]'), null);
+      assert.equal(upgrades, 1);
+      assert.deepEqual(s.downloads, []);
+      assert.deepEqual(s.copied, []);
+    } finally { s.dom.window.close(); }
+  });
+}
 
 test('unlimited access retains automatic copy when opening the export dialog', async () => {
   const s = setup({unlimited:true});

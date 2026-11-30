@@ -43,6 +43,9 @@ async function verifyExport(key, session, format = "md", expectLimit = false) {
   }, "导出数据尚未就绪");
   if (runner.clickPanel) await runner.clickPanel(".conversation-copy-button");
   else await runner.panel(() => document.querySelector(".conversation-copy-button").click());
+  if (expectLimit) {
+    await until(() => runner.panel(() => !!document.querySelector(".conversation-export-save .conversation-export-lock")), "未同步其他标签页用完的额度");
+  }
   await until(() => runner.panel(format => {
     const dialog = document.querySelector("dialog[open]");
     const button = dialog?.querySelector(".conversation-export-save");
@@ -51,9 +54,17 @@ async function verifyExport(key, session, format = "md", expectLimit = false) {
     button.click(); return true;
   }, format), "导出对话框未打开");
   if (expectLimit) {
-    await until(() => runner.panel(() => /3 free exports|3 次免费导出/.test(document.querySelector("dialog[open] [role=alert]")?.textContent)), "未显示每日导出限额");
+    const confirm = "dialog.conversation-export-limit[open]";
+    await until(() => runner.panel(selector => !!document.querySelector(selector), confirm), "未显示导出额度确认弹窗");
+    const buttons = await runner.panel(selector => [...document.querySelector(selector).querySelectorAll("button")].map(button => button.textContent), confirm);
+    assert.deepEqual(buttons, ["Wait until tomorrow", "Unlock Pro now"]);
+    await runner.clickPanel(confirm + " .conversation-export-wait");
+    await until(() => runner.panel(() => !document.querySelector(".conversation-export-limit[open]") && !!document.querySelector(".conversation-export-dialog[open]")), "等待操作未返回导出窗口");
+    await runner.clickPanel(".conversation-export-footer .conversation-export-save");
+    await until(() => runner.panel(selector => !!document.querySelector(selector), confirm), "无法再次查看额度选项");
+    await runner.clickPanel(confirm + " .conversation-export-save");
+    await until(() => runner.panel(() => !document.querySelector(".conversation-export-dialog[open]") && !!document.querySelector(".billing-page .billing-title")), "升级操作未打开 Pro 页面");
     assert.equal((await readdir(runner.downloadDir)).some(name => /\.(md|html)$/.test(name)), false);
-    await runner.panel(() => document.querySelector(".conversation-export-close").click());
     return;
   }
   const markdown = await until(async () => {
@@ -184,7 +195,7 @@ try {
       try {
         for (const [index, format] of ["md","html","md","html"].entries()) {
           const session = index % 2 ? "B" : "A";
-          await runner.goto(fixtureURL(key,session), index === 1);
+          await runner.goto(fixtureURL(key,session), index === 1 || index === 3);
           await runner.openPanel();
           await until(() => runner.panel(() => {
             const tab = document.querySelector('[data-window-tab="chapters"]');

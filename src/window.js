@@ -134,6 +134,13 @@ export function initializeSidepanel() {
   });
   const conversationExport = createSidepanelConversationExport({ document, locale, appName: chrome.i18n.getMessage("extName"),
     hasUnlimitedExports: () => billing.getView()?.fullAccess === true,
+    onUpgrade: () => billing.open("upgrade"),
+    async onQuota() {
+      const result = await chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "export-quota" });
+      if (!result?.ok) throw new Error("Quota unavailable");
+      const { unlimited, completed, limit, resetAt } = result.quota;
+      return { locked: !unlimited && completed >= limit, resetAt };
+    },
     onDownload: fields => chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "export-file", ...fields }),
     async onRead() {
       const routeKey = state.routeKey; const tabId = state.sourceTabId;
@@ -1757,6 +1764,9 @@ export function initializeSidepanel() {
 
   chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     if (!message || typeof message.type !== "string") return;
+    if (message.type === "POLARIS_EXPORT_QUOTA_CHANGED" || message.type === "POLARIS_BILLING_UPDATED") {
+      void conversationExport.refreshQuota();
+    }
     if (message.type === "POLARIS_WINDOW_STATE" && message.snapshot) {
       const nextTabId = message.tabId ?? null;
       const changedConversation = didWindowConversationChange(state, message);

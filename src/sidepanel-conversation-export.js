@@ -1,6 +1,6 @@
 import { buildConversationExport } from "./conversation-export.js";
 
-export function createSidepanelConversationExport({ document: doc, locale, appName, onRead, onDownload, hasUnlimitedExports }) {
+export function createSidepanelConversationExport({ document: doc, locale, appName, onRead, onDownload, onQuota, onUpgrade, hasUnlimitedExports }) {
   const win = doc.defaultView;
   const label = (zh, en) => locale === "zh" ? zh : en;
   let sourceKey = "";
@@ -8,6 +8,8 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
   let busy = false;
   let operation = 0;
   let dialog = null;
+  let refreshOpenQuota;
+  let resetTimer;
   const toolbar = make("div", "conversation-actions");
   const status = make("span", "conversation-export-status"); status.setAttribute("role", "status");
   const trigger = make("button", "conversation-copy-button", label("导出", "Export")); trigger.type = "button";
@@ -25,6 +27,9 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
   function closeDialog(restoreFocus = true) {
     if (!dialog) return;
     const current = dialog; dialog = null;
+    refreshOpenQuota = undefined;
+    win.clearTimeout(resetTimer);
+    current.querySelector(".conversation-export-limit[open]")?.close();
     if (current.open) current.close();
     current.remove();
     if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
@@ -56,7 +61,60 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
     const choices = make("div", "conversation-export-formats");
     choices.setAttribute("role", "group"); choices.setAttribute("aria-label", label("导出格式", "Export format"));
     let format = "md";
-    const save = make("button", "conversation-export-save", label("导出 Markdown", "Export Markdown")); save.type = "button";
+    const save = make("button", "conversation-export-save"); save.type = "button";
+    const saveLabel = make("span", "", label("导出 Markdown", "Export Markdown"));
+    const lockIcon = icon.cloneNode(true);
+    lockIcon.setAttribute("class", "conversation-export-lock");
+    lockIcon.querySelector("path").setAttribute("d", "M8 10V7a4 4 0 0 1 8 0v3 M5 10h14v11H5z M12 14v3");
+    save.append(saveLabel);
+    let locked = false;
+    let quotaRequest = 0;
+    function setLocked(value) {
+      locked = value;
+      if (value) {
+        save.prepend(lockIcon);
+        save.setAttribute("aria-haspopup", "dialog");
+        save.setAttribute("aria-label", label("导出已锁定，查看选项", "Export locked. View options"));
+      } else {
+        lockIcon.remove();
+        save.removeAttribute("aria-haspopup");
+        save.removeAttribute("aria-label");
+        current.querySelector(".conversation-export-limit[open]")?.close();
+      }
+    }
+    async function refreshQuota() {
+      const request = ++quotaRequest;
+      try {
+        const quota = await onQuota();
+        if (dialog !== current || request !== quotaRequest) return;
+        setLocked(quota.locked);
+        win.clearTimeout(resetTimer);
+        if (locked && quota.resetAt > Date.now()) resetTimer = win.setTimeout(refreshQuota, quota.resetAt - Date.now() + 1);
+      } catch {
+        // The download service also checks the quota before starting a file.
+      }
+    }
+    refreshOpenQuota = refreshQuota;
+    function confirmLimit() {
+      if (dialog !== current || current.querySelector(".conversation-export-limit[open]")) return;
+      const prompt = make("dialog", "conversation-export-dialog conversation-export-limit");
+      prompt.setAttribute("aria-labelledby", "export-limit-title");
+      const heading = make("h2", "conversation-export-title", label("今天的免费导出次数已用完", "Daily export limit reached"));
+      heading.id = "export-limit-title";
+      const detail = make("p", "conversation-export-description", label("明天零点恢复 3 次免费导出。Pro 可不限次数导出。", "Your 3 free exports reset at local midnight. Pro includes unlimited exports."));
+      const actions = make("div", "conversation-export-footer");
+      const wait = make("button", "conversation-export-wait", label("明天再试", "Wait until tomorrow"));
+      const upgrade = make("button", "conversation-export-save", label("现在解锁 Pro", "Unlock Pro now"));
+      wait.type = upgrade.type = "button";
+      wait.addEventListener("click", () => prompt.close());
+      upgrade.addEventListener("click", () => { closeDialog(false); onUpgrade(); });
+      prompt.addEventListener("close", () => { prompt.remove(); if (current.open) save.focus(); });
+      actions.append(wait, upgrade);
+      prompt.append(heading, detail, actions);
+      current.append(prompt);
+      prompt.showModal();
+      wait.focus();
+    }
     for (const [value, name, hint] of [
       ["md", "Markdown", label("适合编辑、整理笔记", "For editing and notes")],
       ["html", "HTML", label("保留排版，在浏览器中打开", "Formatted for reading in a browser")]
@@ -69,7 +127,7 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
       choice.addEventListener("click", () => {
         format = value;
         choices.querySelectorAll("button").forEach((button) => button.setAttribute("aria-pressed", String(button === choice)));
-        save.textContent = label(`导出 ${name}`, `Export ${name}`);
+        saveLabel.textContent = label(`导出 ${name}`, `Export ${name}`);
       });
       choices.append(choice);
     }
@@ -115,6 +173,11 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
       feedback.hidden = true; feedback.textContent = "";
       let objectUrl;
       try {
+        if (locked) {
+          await refreshQuota();
+          if (dialog !== current) return;
+          if (locked) { confirmLimit(); return; }
+        }
         const filename = `${data.filename}.${format}`;
         objectUrl = win.URL.createObjectURL(new win.Blob([format === "md" ? data.markdown : data.html], {
           type: format === "md" ? "text/markdown;charset=utf-8" : "text/html;charset=utf-8"
@@ -123,8 +186,13 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
         if (result?.ok && !hasUnlimitedExports()) {
           await win.navigator.clipboard?.writeText(data.text).catch(() => {});
         } else if (!result?.ok) {
-          feedback.textContent = result?.error === "export_limit_reached"
-            ? label("今天的 3 次免费导出已用完。你可以明天再试，或使用 Pro 无限导出。", "You’ve reached today’s 3 free exports. Try again tomorrow or use Pro for unlimited exports.")
+          if (result?.error === "export_limit_reached") {
+            setLocked(true);
+            confirmLimit();
+            return;
+          }
+          feedback.textContent = result?.error === "export_pending"
+            ? label("请等待当前下载完成后再试。", "Wait for your current downloads to finish.")
             : label("导出失败，请重试。", "Export failed. Try again.");
           feedback.hidden = false;
         }
@@ -144,6 +212,7 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
       if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) closeDialog();
     });
     doc.body.append(current); current.showModal();
+    void refreshQuota();
     choices.querySelector("button").focus();
   }
   trigger.addEventListener("click", async () => {
@@ -169,6 +238,7 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
   });
   return {
     element: toolbar,
+    refreshQuota: () => refreshOpenQuota?.(),
     update({ key, enabled, complete = false }) {
       if (sourceKey !== key || !enabled) {
         operation++; busy = false; status.textContent = ""; trigger.removeAttribute("aria-busy"); closeDialog(false);
