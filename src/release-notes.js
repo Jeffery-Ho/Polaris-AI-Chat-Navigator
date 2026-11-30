@@ -1,5 +1,10 @@
 const RELEASE_NOTES = Object.freeze([
   {
+    version: "1.8.0",
+    en: { title: "Daily exports for Free", changes: ["Export up to three Markdown or HTML files per day on Free. Pro and the seven-day trial include unlimited exports."] },
+    zh: { title: "免费版每日导出", changes: ["免费版每天可导出 3 个 Markdown 或 HTML 文件。Pro 和七天试用期间不限次数。"] }
+  },
+  {
     version: "1.7.0",
     en: { title: "Unlimited Pro exports", changes: ["Export outlines to Markdown or HTML as often as you like with Pro."] },
     zh: { title: "Pro 导出不限次数", changes: ["使用 Pro 可不限次数地将大纲导出为 Markdown 或 HTML。"] }

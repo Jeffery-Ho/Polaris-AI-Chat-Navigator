@@ -27,10 +27,10 @@ export async function until(check, message, timeout = 12000) {
   throw Error(message + (last ? ' (' + last.message + ')' : ''));
 }
 
-async function verifyExport(key, session) {
+async function verifyExport(key, session, format = "md", expectLimit = false) {
   // Native panels may overwrite the previous file with the same conversation title.
   for (const name of await readdir(runner.downloadDir)) {
-    if (name.endsWith(".md")) await rm(path.join(runner.downloadDir,name));
+    if (/\.(md|html)$/.test(name)) await rm(path.join(runner.downloadDir,name));
   }
   // A scroll or SPA change can briefly invalidate the export source while the
   // background worker publishes the new chapter snapshot.
@@ -43,25 +43,34 @@ async function verifyExport(key, session) {
   }, "导出数据尚未就绪");
   if (runner.clickPanel) await runner.clickPanel(".conversation-copy-button");
   else await runner.panel(() => document.querySelector(".conversation-copy-button").click());
-  await until(() => runner.panel(() => {
-    const button = document.querySelector("dialog[open] .conversation-export-save");
+  await until(() => runner.panel(format => {
+    const dialog = document.querySelector("dialog[open]");
+    const button = dialog?.querySelector(".conversation-export-save");
     if (!button) return false;
+    dialog.querySelector('[data-format="' + format + '"]').click();
     button.click(); return true;
-  }), "导出对话框未打开");
+  }, format), "导出对话框未打开");
+  if (expectLimit) {
+    await until(() => runner.panel(() => /3 free exports|3 次免费导出/.test(document.querySelector("dialog[open] [role=alert]")?.textContent)), "未显示每日导出限额");
+    assert.equal((await readdir(runner.downloadDir)).some(name => /\.(md|html)$/.test(name)), false);
+    await runner.panel(() => document.querySelector(".conversation-export-close").click());
+    return;
+  }
   const markdown = await until(async () => {
     const files = await readdir(runner.downloadDir);
-    const name = files.find(name => name.endsWith(".md"));
+    const name = files.find(name => name.endsWith("." + format));
     if (!name || files.some(name => /\.(part|crdownload)$/.test(name))) return false;
     return readFile(path.join(runner.downloadDir,name),"utf8");
-  }, "未收到完整的 Markdown 下载文件");
+  }, "未收到完整的导出文件");
   const { prompts, heading, listItem, tableCell, code } = expected(session);
-  await writeFile(path.join(out,key+"-"+session+"-export.md"),markdown);
+  await writeFile(path.join(out,key+"-"+session+"-export."+format),markdown);
   for (const token of [...prompts, heading, listItem, tableCell, code]) assert.ok(markdown.includes(token), '导出缺少 ' + token);
   for (const token of expected(session === "A" ? "B" : "A").prompts) assert.ok(!markdown.includes(token), '导出混入其他会话 ' + token);
   if (browser === "chrome") {
-    const clipboard = await runner.panel(() => navigator.clipboard.readText());
-    for (const token of [...prompts, heading, listItem, tableCell, code]) assert.ok(clipboard.includes(token), "复制内容缺少 " + token);
-    for (const token of expected(session === "A" ? "B" : "A").prompts) assert.ok(!clipboard.includes(token), "剪贴板混入其他会话 " + token);
+    await runner.panel(() => document.querySelector(".conversation-export-copy-prompt").click());
+    const prompt = await runner.panel(() => document.querySelector(".conversation-export-prompt").textContent);
+    await until(async () => await runner.panel(() => navigator.clipboard.readText()) === prompt, "未复制接续对话 Prompt");
+
   }
   await runner.panel(() => document.querySelector(".conversation-export-close")?.click());
 }
@@ -165,7 +174,39 @@ async function runPlatform(key) {
 
 try {
   const module = await import(browser === "firefox" ? "./firefox.mjs" : "./chromium.mjs");
-  runner = await module.launch({browser, profile, out, packagePath:path.resolve(packagePath), fixturePage, fixtureURL, until});
+  const args = {browser, out, packagePath:path.resolve(packagePath), fixturePage, fixtureURL, until};
+  if (browser === "chrome") {
+    const freeProfile = await mkdtemp(path.join(tmpdir(), "polaris-free-qa-"));
+    try {
+      runner = await module.launch({...args, profile:freeProfile, tier:"free"});
+      const key = SUPPORTED_PLATFORMS[0].key;
+      await runner.begin(key);
+      try {
+        for (const [index, format] of ["md","html","md","html"].entries()) {
+          const session = index % 2 ? "B" : "A";
+          await runner.goto(fixtureURL(key,session), index === 1);
+          await runner.openPanel();
+          await until(() => runner.panel(() => {
+            const tab = document.querySelector('[data-window-tab="chapters"]');
+            if (!tab) return false;
+            if (tab.getAttribute("aria-pressed") !== "true") tab.click();
+            return true;
+          }), "免费版目录未就绪");
+          await until(() => runner.panel(prompt => document.body.textContent.includes(prompt),expected(session).prompts[0]), "免费版未显示当前会话");
+          await verifyExport(key,session,format,index === 3);
+        }
+        await runner.end("free-quota",false);
+      } catch (error) {
+        await runner.capture("free-quota");
+        await runner.end("free-quota",true);
+        throw error;
+      }
+    } finally {
+      await runner?.close(); runner = null;
+      await rm(freeProfile,{recursive:true,force:true});
+    }
+  }
+  runner = await module.launch({...args,profile,tier:"trial"});
   version = runner.version;
   for (const {key} of SUPPORTED_PLATFORMS) await runPlatform(key);
 } catch (error) {

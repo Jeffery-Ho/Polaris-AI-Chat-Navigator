@@ -273,7 +273,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
         const free = el("section", "billing-plan billing-plan-free");
         free.append(el("h2", "billing-plan-name", "Free"), el("p", "billing-plan-description", text("日常浏览，从常用平台开始。", "Everyday reading on your go-to platforms.")), el("strong", "billing-price", "$0"), el("p", "billing-plan-term", text("免费使用", "Free to use")));
         const freeFeatures = el("ul", "billing-features");
-        for (const line of [text("任意两个平台", "Any two platforms"), text("可随时更换", "Switch platforms anytime"), text("保留本地数据", "Keep your local data")]) freeFeatures.append(el("li", "", line));
+        for (const line of [text("任意两个平台", "Any two platforms"), text("可随时更换", "Switch platforms anytime"), text("每天导出 3 次", "3 exports per day"), text("保留本地数据", "Keep your local data")]) freeFeatures.append(el("li", "", line));
         free.append(el("p", "billing-plan-assurance", text("无需填写支付信息。", "No payment details needed.")), button(text("继续免费使用", "Continue for free"), () => view?.needsPlatformChoice ? change("platforms") : close(), true));
         const pro = el("section", "billing-plan billing-plan-pro");
         pro.append(el("div", "billing-plan-banner", text("解锁完整体验", "Unlock the full experience")));
@@ -286,7 +286,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
           } else pro.append(el("p", "billing-price-unavailable", text("一次买断：中国大陆 ¥42，其他地区 US$7.99。请重试以获取当前网络地区的报价。", "Lifetime access: ¥42 in mainland China, US$7.99 elsewhere. Retry to get the price for your network region.")));
         }
         const features = el("ul", "billing-features");
-        for (const line of [text("全部支持的平台", "Every supported platform"), text("长对话模式", "Long conversation mode"), text("最多 3 个浏览器", "Up to 3 browsers")]) features.append(el("li", "", line));
+        for (const line of [text("全部支持的平台", "Every supported platform"), text("长对话模式", "Long conversation mode"), text("导出不限次数", "Unlimited exports"), text("最多 3 个浏览器", "Up to 3 browsers")]) features.append(el("li", "", line));
         features.lastChild.append(el("span", "billing-feature-note", text("同一浏览器的每个 Profile 单独计算", "Each browser profile counts separately")));
         pro.append(el("p", "billing-plan-assurance", text("一次购买，无需续费。", "One purchase. No renewals.")));
         if (pending) {
@@ -328,7 +328,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
           [text("同时启用的平台", "Active platforms"), text("任意 2 个", "Any 2"), text("全部", "All")],
           [text("目录跳转", "Table of contents"), text("仅已加载", "Loaded only"), text("含更早消息", "Earlier too")],
           [text("长对话模式", "Long conversation mode"), text("不包含", "Not included"), text("包含", "Included")],
-          [text("大纲导出 Markdown / HTML", "Outline export to Markdown / HTML"), text("包含", "Included"), text("不限次数", "Unlimited")],
+          [text("大纲导出 Markdown / HTML", "Outline export to Markdown / HTML"), text("每天 3 次", "3 per day"), text("不限次数", "Unlimited")],
           [text("对话只留在本机，不会上传", "Conversations stay on your device"), text("包含", "Included"), text("包含", "Included")],
           [text("深浅色模式与自定义设置", "Light and dark mode, adjustable settings"), text("包含", "Included"), text("包含", "Included")],
           [text("激活的浏览器", "Activated browsers"), text("无需激活", "No activation"), text("最多 3 个", "Up to 3")]

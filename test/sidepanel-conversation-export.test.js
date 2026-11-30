@@ -8,7 +8,7 @@ const sample = { title: 'Long conversation', scope: 'complete', messages: [
   { role: 'assistant', markdown: '## Answer\n\nBody beyond the focused chapter', text: 'Answer\n\nBody beyond the focused chapter' }
 ] };
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-function setup({ onRead = async () => sample, copy, locale = 'en' } = {}) {
+function setup({ onRead = async () => sample, copy, download, unlimited = false, locale = 'en' } = {}) {
   const dom = new JSDOM('<body></body>', { pretendToBeVisual: true });
   const { window: win } = dom; const doc = win.document;
   const copied = [], downloads = [], blobs = [];
@@ -17,25 +17,24 @@ function setup({ onRead = async () => sample, copy, locale = 'en' } = {}) {
   Object.defineProperty(win.navigator, 'clipboard', { value: { writeText: copy || (async text => copied.push(text)) } });
   win.URL.createObjectURL = blob => { blobs.push(blob); return 'blob:export'; };
   win.URL.revokeObjectURL = () => {};
-  win.HTMLAnchorElement.prototype.click = function () { downloads.push(this.download); };
-  const control = createSidepanelConversationExport({ document: doc, locale, onRead });
+  const control = createSidepanelConversationExport({ document: doc, locale, onRead, hasUnlimitedExports: () => unlimited, onDownload: download || (async ({filename}) => { downloads.push(filename); return {ok:true}; }) });
   doc.body.append(control.element); control.update({ key: 'chat-1', enabled: true, complete: true });
   return { dom, doc, win, control, copied, downloads, blobs };
 }
 
-test('global copy opens an optional MD/HTML export dialog and copies conversation text', async () => {
+test('opening export leaves the clipboard unchanged and offers both file formats', async () => {
   const s = setup();
   try {
     s.doc.querySelector('.conversation-copy-button').click(); await settle();
-    assert.equal(s.copied.length, 1);
-    assert.match(s.copied[0], /Question[\s\S]*Body beyond the focused chapter/);
+    assert.equal(s.copied.length, 0);
     const dialog = s.doc.querySelector('dialog[open]'); assert.ok(dialog);
     assert.equal(dialog.querySelector('h2').textContent, 'Export');
     assert.equal(dialog.querySelector('.conversation-export-success'), null);
     assert.equal(dialog.querySelectorAll('.conversation-export-format').length, 2);
     assert.ok(!dialog.textContent.includes('PDF'));
-    dialog.querySelector('.conversation-export-save').click();
+    dialog.querySelector('.conversation-export-save').click(); await settle();
     assert.deepEqual(s.downloads, ['Long conversation.md']);
+    assert.match(s.copied[0], /Question[\s\S]*Body beyond the focused chapter/);
     assert.equal(dialog.querySelector('.conversation-export-footer').querySelectorAll('button').length, 1);
     assert.equal(dialog.lastElementChild.className, 'conversation-export-footer');
     assert.ok(!dialog.textContent.includes('Download started'));
@@ -44,7 +43,7 @@ test('global copy opens an optional MD/HTML export dialog and copies conversatio
     assert.ok(dialog.querySelector('.conversation-export-header .conversation-export-close svg'));
     assert.equal(s.blobs[0].type, 'text/markdown;charset=utf-8');
     dialog.querySelector('[data-format="html"]').click();
-    dialog.querySelector('.conversation-export-save').click();
+    dialog.querySelector('.conversation-export-save').click(); await settle();
     assert.equal(s.downloads[1], 'Long conversation.html');
     assert.equal(s.blobs[1].type, 'text/html;charset=utf-8');
     dialog.querySelector('.conversation-export-close').click();
@@ -88,12 +87,12 @@ test('handoff prompt copies only its displayed text and preserves the selected e
       assert.match(prompt, locale === 'zh' ? /最后三轮问答.*最后一条消息继续.*不足三轮/ : /last three exchanges.*final message.*fewer than three/);
       dialog.querySelector('[data-format="html"]').click();
       card.querySelector('button').click(); await settle();
-      assert.deepEqual(s.copied.slice(1), [prompt]);
+      assert.deepEqual(s.copied, [prompt]);
       assert.equal(card.querySelector('button').getAttribute('aria-label'), locale === 'zh' ? '已复制 Prompt' : 'Prompt copied');
       assert.equal(card.querySelector('button').textContent, '');
       assert.equal(card.querySelector('[role="status"]').hidden, true);
       assert.equal(s.doc.querySelector('dialog[open]'), dialog);
-      dialog.querySelector('.conversation-export-save').click();
+      dialog.querySelector('.conversation-export-save').click(); await settle();
       assert.deepEqual(s.downloads, ['Long conversation.html']);
     } finally { s.dom.window.close(); }
   }
@@ -114,7 +113,7 @@ test('partial conversation handoff does not claim that the export contains the c
 test('prompt clipboard failures stay retryable and pending clicks cannot duplicate writes', async () => {
   let attempt = 0, rejectCopy, resolveCopy;
   const s = setup({ copy: () => {
-    if (++attempt === 1) return Promise.resolve();
+    attempt++;
     return new Promise((resolve, reject) => { resolveCopy = resolve; rejectCopy = reject; });
   } });
   try {
@@ -122,7 +121,7 @@ test('prompt clipboard failures stay retryable and pending clicks cannot duplica
     const card = s.doc.querySelector('.conversation-export-handoff');
     const button = card.querySelector('button');
     button.click(); button.click();
-    assert.equal(attempt, 2);
+    assert.equal(attempt, 1);
     assert.equal(button.disabled, true);
     rejectCopy(new Error('Denied')); await settle();
     assert.equal(button.disabled, false);
@@ -149,5 +148,29 @@ test('changing conversation cancels pending reads and closes export of the prior
     s.control.update({ key: 'chat-3', enabled: false });
     assert.equal(s.doc.querySelector('dialog'), null);
     assert.equal(s.doc.querySelector('.conversation-copy-button').disabled, true);
+  } finally { s.dom.window.close(); }
+});
+
+test('daily limit explains local reset and leaves prompt copy available', async () => {
+  const s = setup({download: async () => ({ok:false,error:'export_limit_reached'})});
+  try {
+    s.doc.querySelector('.conversation-copy-button').click(); await settle();
+    const dialog = s.doc.querySelector('dialog[open]');
+    assert.match(dialog.textContent, /local midnight/);
+    dialog.querySelector('.conversation-export-save').click(); await settle();
+    assert.match(dialog.querySelector('[role="alert"]').textContent, /3 free exports/);
+    dialog.querySelector('.conversation-export-copy-prompt').click(); await settle();
+    assert.equal(s.copied.length, 1);
+    assert.equal(s.copied[0], dialog.querySelector('.conversation-export-prompt').textContent);
+  } finally { s.dom.window.close(); }
+});
+
+
+test('unlimited access retains automatic copy when opening the export dialog', async () => {
+  const s = setup({unlimited:true});
+  try {
+    s.doc.querySelector('.conversation-copy-button').click(); await settle();
+    assert.match(s.copied[0], /Question[\s\S]*Body beyond the focused chapter/);
+    assert.doesNotMatch(s.doc.querySelector('dialog').textContent, /3 file exports/);
   } finally { s.dom.window.close(); }
 });

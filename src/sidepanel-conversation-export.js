@@ -1,6 +1,6 @@
 import { buildConversationExport } from "./conversation-export.js";
 
-export function createSidepanelConversationExport({ document: doc, locale, appName, onRead }) {
+export function createSidepanelConversationExport({ document: doc, locale, appName, onRead, onDownload, hasUnlimitedExports }) {
   const win = doc.defaultView;
   const label = (zh, en) => locale === "zh" ? zh : en;
   let sourceKey = "";
@@ -47,6 +47,12 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
     current.append(header, make("p", "conversation-export-description", scope === "complete"
       ? label("包含整个会话的用户消息与 AI 回复。", "Includes every user message and AI reply in this conversation.")
       : label("仅包含页面已加载并保留的消息，可能缺少更早的历史。", "Includes only loaded messages retained from the page. Earlier history may be missing.")));
+    if (!hasUnlimitedExports()) {
+      current.append(make("p", "conversation-export-description", label(
+        "免费版每天可导出 3 个文件，按本地时间零点重置。",
+        "Free includes 3 file exports per day, resetting at local midnight."
+      )));
+    }
     const choices = make("div", "conversation-export-formats");
     choices.setAttribute("role", "group"); choices.setAttribute("aria-label", label("导出格式", "Export format"));
     let format = "md";
@@ -103,7 +109,9 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
     )), promptCard, promptStatus);
     const actions = make("div", "conversation-export-footer");
     const feedback = make("p", "conversation-export-status"); feedback.setAttribute("role", "alert"); feedback.hidden = true;
-    save.addEventListener("click", () => {
+    save.addEventListener("click", async () => {
+      if (save.disabled) return;
+      save.disabled = true;
       feedback.hidden = true; feedback.textContent = "";
       let objectUrl;
       try {
@@ -111,10 +119,22 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
         objectUrl = win.URL.createObjectURL(new win.Blob([format === "md" ? data.markdown : data.html], {
           type: format === "md" ? "text/markdown;charset=utf-8" : "text/html;charset=utf-8"
         }));
-        const link = doc.createElement("a"); link.href = objectUrl; link.download = filename;
-        link.hidden = true; doc.body.append(link); link.click(); link.remove();
-      } catch { feedback.textContent = label("导出失败，请重试。", "Export failed. Try again."); feedback.hidden = false; }
-      finally { if (objectUrl) win.setTimeout(() => win.URL.revokeObjectURL(objectUrl), 1000); }
+        const result = await onDownload({ filename, url: objectUrl });
+        if (result?.ok && !hasUnlimitedExports()) {
+          await win.navigator.clipboard?.writeText(data.text).catch(() => {});
+        } else if (!result?.ok) {
+          feedback.textContent = result?.error === "export_limit_reached"
+            ? label("今天的 3 次免费导出已用完。你可以明天再试，或使用 Pro 无限导出。", "You’ve reached today’s 3 free exports. Try again tomorrow or use Pro for unlimited exports.")
+            : label("导出失败，请重试。", "Export failed. Try again.");
+          feedback.hidden = false;
+        }
+      } catch {
+        feedback.textContent = label("导出失败，请重试。", "Export failed. Try again.");
+        feedback.hidden = false;
+      } finally {
+        save.disabled = false;
+        if (objectUrl) win.setTimeout(() => win.URL.revokeObjectURL(objectUrl), 1000);
+      }
     });
     actions.append(save); current.append(feedback, choices, handoff, actions);
     current.addEventListener("close", () => { if (dialog === current) closeDialog(); });
@@ -135,12 +155,10 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
       if (job !== operation) return;
       if (!conversation.messages?.length) throw new Error("No messages");
       const data = buildConversationExport({ document: doc, conversation, locale, appName });
-      try {
-        await win.navigator.clipboard?.writeText(data.text);
-      } catch {
-        // File downloads remain available when the browser denies clipboard access.
+      if (hasUnlimitedExports()) {
+        await win.navigator.clipboard?.writeText(data.text).catch(() => {});
+        if (job !== operation) return;
       }
-      if (job !== operation) return;
       status.textContent = "";
       showDialog(data, conversation.scope);
     } catch {

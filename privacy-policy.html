@@ -179,7 +179,7 @@
 
       <h3>Conversation File Export</h3>
       <p>
-        After copying a conversation, the user can explicitly save the same message scope as Markdown
+        The user can explicitly save the conversation as Markdown
         or HTML. Files are generated locally in the browser and downloaded to a location managed by
         the user; conversation text is not sent to a processing server. Exported images are represented
         by text labels, and raw message HTML is sanitized or escaped. Normal links remain clickable;
@@ -259,6 +259,7 @@
       <h2>5. Browser Permissions</h2>
       <ul>
         <li><strong>Storage permission:</strong> used to save and synchronize extension preferences. No conversation content is stored locally or synchronized.</li>
+        <li><strong>Downloads permission:</strong> used to save conversation exports and track whether they complete. The daily Free export count stays in the current browser profile.</li>
         <li><strong>Host permissions:</strong> used to run the extension on supported AI chat websites, locally inspect AI response content for navigation, and contact the disclosed license-service host for trial and license operations.</li>
       </ul>
       <p>The extension requests only the permissions needed to provide its disclosed functionality.</p>

@@ -1,3 +1,4 @@
+import { createConversationDownloads } from "./conversation-downloads.js";
 import { billingAllowsIndex } from "./billing-access.js";
 import { SUPPORTED_MATCHES } from "./supported-sites.js";
 import { createBillingService } from "./billing-service.js";
@@ -25,7 +26,8 @@ const billingService = createBillingService({
     void chrome.runtime.sendMessage({ type: "POLARIS_BILLING_UPDATED", view }).catch(() => {});
   }
 });
-const handleBilling = createBillingMessageHandler({ chrome, service: billingService });
+const exportFile = createConversationDownloads({ chrome, getAccess: billingService.getAccess });
+const handleBilling = createBillingMessageHandler({ chrome, service: billingService, exportFile });
 const SOURCE_WINDOW_STORAGE_KEY = "polaris-source-window-id";
 const SOURCE_TAB_STORAGE_KEY = "polaris-source-tab-id";
 
