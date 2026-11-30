@@ -8,6 +8,11 @@
 - If the candidate version already meets that requirement, keep it. Otherwise advance at least patch for a small fix (for example, published `1.6.10` → candidate `1.6.11`). Incrementing only the build in `version_name` does not qualify as a store update.
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 
+## 473
+- Date: 2026-11-30
+- Version: 1.8.1
+- Summary: Simplify the export dialog copy.
+
 ## 472
 - Date: 2026-11-30
 - Version: 1.8.1
