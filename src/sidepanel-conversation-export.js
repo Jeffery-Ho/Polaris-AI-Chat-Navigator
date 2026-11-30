@@ -146,9 +146,13 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
     const promptIconPath = promptIcon.querySelector("path");
     copyPrompt.append(promptIcon);
     const promptStatus = make("p", "conversation-export-status"); promptStatus.setAttribute("role", "status"); promptStatus.hidden = true;
+    let promptCopyCount = 0;
+    let automaticCopy;
     copyPrompt.addEventListener("click", async () => {
+      promptCopyCount++;
       copyPrompt.disabled = true; promptStatus.hidden = true;
       try {
+        if (automaticCopy) await automaticCopy;
         await win.navigator.clipboard.writeText(prompt.textContent);
         const copiedLabel = label("已复制 Prompt", "Prompt copied");
         copyPrompt.setAttribute("aria-label", copiedLabel); copyPrompt.title = copiedLabel;
@@ -171,6 +175,7 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
       if (save.disabled) return;
       save.disabled = true;
       feedback.hidden = true; feedback.textContent = "";
+      const previousPromptCopyCount = promptCopyCount;
       let objectUrl;
       try {
         if (locked) {
@@ -183,8 +188,10 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
           type: format === "md" ? "text/markdown;charset=utf-8" : "text/html;charset=utf-8"
         }));
         const result = await onDownload({ filename, url: objectUrl });
-        if (result?.ok && !hasUnlimitedExports()) {
-          await win.navigator.clipboard?.writeText(data.text).catch(() => {});
+        if (result?.ok && !hasUnlimitedExports() && promptCopyCount === previousPromptCopyCount && dialog === current) {
+          automaticCopy = win.navigator.clipboard?.writeText(data.text).catch(() => {});
+          await automaticCopy;
+          automaticCopy = null;
         } else if (!result?.ok) {
           if (result?.error === "export_limit_reached") {
             setLocked(true);

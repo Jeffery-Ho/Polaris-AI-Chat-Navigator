@@ -78,7 +78,7 @@ async function verifyExport(key, session, format = "md", expectLimit = false) {
   for (const token of [...prompts, heading, listItem, tableCell, code]) assert.ok(markdown.includes(token), '导出缺少 ' + token);
   for (const token of expected(session === "A" ? "B" : "A").prompts) assert.ok(!markdown.includes(token), '导出混入其他会话 ' + token);
   if (browser === "chrome") {
-    await runner.panel(() => document.querySelector(".conversation-export-copy-prompt").click());
+    await runner.clickPanel(".conversation-export-copy-prompt");
     const prompt = await runner.panel(() => document.querySelector(".conversation-export-prompt").textContent);
     await until(async () => await runner.panel(() => navigator.clipboard.readText()) === prompt, "未复制接续对话 Prompt");
 

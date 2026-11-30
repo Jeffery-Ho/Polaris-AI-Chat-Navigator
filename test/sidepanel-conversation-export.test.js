@@ -214,3 +214,16 @@ test('unlimited access retains automatic copy when opening the export dialog', a
     assert.doesNotMatch(s.doc.querySelector('dialog').textContent, /3 file exports/);
   } finally { s.dom.window.close(); }
 });
+
+test('copying the prompt during a Free download keeps the prompt on the clipboard', async () => {
+  let started;
+  const s = setup({download: () => new Promise(resolve => { started = resolve; })});
+  try {
+    s.doc.querySelector('.conversation-copy-button').click(); await settle();
+    const dialog = s.doc.querySelector('dialog[open]');
+    dialog.querySelector('.conversation-export-save').click();
+    dialog.querySelector('.conversation-export-copy-prompt').click();
+    started({ok:true}); await settle();
+    assert.deepEqual(s.copied, [dialog.querySelector('.conversation-export-prompt').textContent]);
+  } finally { s.dom.window.close(); }
+});
