@@ -17,9 +17,15 @@ async function selectLinuxFolder(directory, browserPid, evidencePath) {
       const {stdout: title} = await exec("xdotool", ["getwindowname", id]);
       if (!/select|folder|directory|open/i.test(title) || /microsoft edge/i.test(title)) continue;
       await exec("xdotool", ["windowfocus", "--sync", id]);
+      // The Recent view can autocomplete an absolute path while leaving Open disabled.
+      // Switch to a browsable folder before entering the candidate directory.
+      await exec("xdotool", ["key", "--clearmodifiers", "alt+Home"]);
+      await delay(300);
       await exec("xdotool", ["key", "--clearmodifiers", "ctrl+l"]);
       await delay(200);
       await exec("xdotool", ["type", "--clearmodifiers", "--delay", "2", directory]);
+      await exec("xdotool", ["key", "Tab"]);
+      await delay(400);
       await exec("xdotool", ["key", "Return"]);
       await delay(500);
       const {stdout: windows} = await exec("xdotool", ["search", "--onlyvisible", "--pid", String(browserPid)]).catch(() => ({stdout: ""}));

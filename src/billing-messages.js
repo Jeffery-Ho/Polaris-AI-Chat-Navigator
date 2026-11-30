@@ -24,7 +24,7 @@ export function createBillingMessageHandler({ chrome, service }) {
         case "platforms": return { ok: true, view: await service.selectPlatforms(message.platforms) };
         case "remember-platform": return { ok: true, view: await service.rememberPlatform(message.platform) };
         case "checkout": {
-          const result = await service.checkout();
+          const result = await service.checkout(message.quote);
           await chrome.tabs.create({ url: result.checkoutUrl, active: true });
           return { ok: true, view: await service.getView() };
         }

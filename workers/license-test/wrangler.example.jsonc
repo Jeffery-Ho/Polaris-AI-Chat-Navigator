@@ -6,8 +6,8 @@
   "vars": {
     "PUBLIC_APP_URL": "http://127.0.0.1:4317",
     "ALLOWED_ORIGINS": "http://127.0.0.1:4317",
-    "STRIPE_PRICE_PRO_PROMO": "REPLACE_WITH_TEST_PRICE_1290_USD",
-    "STRIPE_PRICE_PRO_DEFAULT": "REPLACE_WITH_TEST_PRICE_1999_USD",
+    "STRIPE_PRICE_PRO_USD": "",
+    "STRIPE_PRICE_PRO_CNY": "",
     "ENVIRONMENT": "test"
   },
   "d1_databases": [

@@ -1,3 +1,4 @@
+import { regionalPlan, checkoutQuote } from "../../regional-pricing.js";
 import { randomToken, hash, equal, seal, unseal, verifyWebhook } from "./crypto.js";
 import { ApiError, liveStripeConfigured, stripe } from "./stripe.js";
 
@@ -6,9 +7,7 @@ const ACTIVATION_LIMIT = 3;
 const PLAN = "pro";
 const VERSION = "1.0.0";
 const RETURN_ORIGIN = "https://polaris-ai.work";
-const RETURN_PAGE = "https://polaris-ai.work/v2/checkout-return/";
-const PROMO_AMOUNT = 1290;
-const REGULAR_AMOUNT = 1999;
+const RETURN_PAGE = "https://polaris-ai.work/checkout-return/";
 const FROM_ADDRESS = "licenses@polaris-ai.work";
 const json = (data, status = 200) => Response.json(data, { status, headers: { "Cache-Control": "no-store" } });
 const stmt = (env, sql, ...args) => env.DB.prepare(sql).bind(...args);
@@ -27,8 +26,8 @@ export function billingReady(env) {
     && env.LICENSE_DELIVERY_ENCRYPTION_KEY?.length >= 32
     && liveStripeConfigured(env)
     && env.STRIPE_WEBHOOK_SECRET
-    && env.STRIPE_PRICE_PRO_PROMO
-    && env.STRIPE_PRICE_PRO_DEFAULT
+    && env.STRIPE_PRICE_PRO_CNY
+    && env.STRIPE_PRICE_PRO_USD
     && env.PUBLIC_APP_URL === RETURN_ORIGIN
     && env.EMAIL_FROM_ADDRESS === FROM_ADDRESS
     && env.EMAIL?.send
@@ -50,7 +49,7 @@ function returnOrigin(env) {
 
 function checkoutReturn(result, purchaseId) {
   const url = new URL(RETURN_PAGE);
-  if (url.origin !== RETURN_ORIGIN || url.pathname !== "/v2/checkout-return/" || url.username || url.password || url.search || url.hash) {
+  if (url.origin !== RETURN_ORIGIN || url.pathname !== "/checkout-return/" || url.username || url.password || url.search || url.hash) {
     throw new ApiError(503, "invalid_return_origin");
   }
   if (result !== "success" && result !== "cancel") throw new ApiError(503, "invalid_return_origin");
@@ -197,7 +196,7 @@ async function webhook(env, req) {
   else if (event.type === "checkout.session.async_payment_failed" || event.type === "payment_intent.payment_failed") status = "failed";
   const actions = [stmt(env, "UPDATE polaris_billing_purchase_intents SET status=CASE WHEN status='revoked' THEN 'revoked' ELSE ? END,payment_intent_id=? WHERE id=?", status, session.payment_intent || null, purchase.id)];
   if (status === "paid") {
-    if (session.amount_total !== purchase.amount || session.currency !== "usd") throw new ApiError(400, "amount_mismatch");
+    if (session.amount_total !== purchase.amount || session.currency !== purchase.currency) throw new ApiError(400, "amount_mismatch");
     const existing = await one(env, "SELECT id FROM polaris_billing_licenses WHERE purchase_id=?", purchase.id);
     if (!existing) {
       const email = text(session.customer_details?.email, 320).toLowerCase();
@@ -259,38 +258,33 @@ async function route(req, env) {
     if (secret.length < 32) throw new ApiError(400, "invalid_installation_token");
     await stmt(env, "INSERT INTO polaris_billing_installations(id_hash,secret_hash,trial_ends_at,created_at) VALUES(?,?,?,?) ON CONFLICT(id_hash) DO NOTHING", idHash, await hash(env.LICENSE_HASH_SECRET, `installation-secret:${secret}`), Date.now() + 7 * DAY, Date.now()).run();
     const row = await installation(env, data.installationId, secret);
-    return json({ trialEndsAt: row.trial_ends_at, offerEndsAt: row.trial_ends_at, serverTime: Date.now() });
+    return json({ trialEndsAt: row.trial_ends_at, serverTime: Date.now() });
   }
   if (path === "/api/plans" && req.method === "GET") {
     const row = await installation(env, url.searchParams.get("installationId"), req.headers.get("X-Installation-Token"));
-    // USD 19.99 is the regular lifetime price. USD 12.90 applies only while this
-    // installation's server-recorded 7-day trial is open. The client cannot select it.
-    return json({ serverTime: Date.now(), trialEndsAt: row.trial_ends_at, offerEndsAt: row.trial_ends_at, plans: [{ id: PLAN, currency: "usd", amount: row.trial_ends_at > Date.now() ? PROMO_AMOUNT : REGULAR_AMOUNT, originalAmount: REGULAR_AMOUNT, billing: "one_time", maxActivations: ACTIVATION_LIMIT }] });
+    return json({ serverTime: Date.now(), trialEndsAt: row.trial_ends_at, plans: [regionalPlan(req)] });
   }
   if (path === "/api/catalog" && req.method === "GET") {
-    return json({ serverTime: Date.now(), plans: [{ id: PLAN, currency: "usd", amount: PROMO_AMOUNT, originalAmount: REGULAR_AMOUNT, billing: "one_time", maxActivations: ACTIVATION_LIMIT }] });
+    return json({ serverTime: Date.now(), plans: [regionalPlan(req)] });
   }
   if (path === "/api/checkout/session" && req.method === "POST") {
     const data = await body(req);
     if (data.planId !== PLAN) throw new ApiError(400, "invalid_plan");
     const row = await installation(env, data.installationId, req.headers.get("X-Installation-Token"));
-    // Same server trial window as /api/plans. A client flag cannot choose USD 12.90.
-    const promo = row.trial_ends_at > Date.now();
-    const priceId = promo ? env.STRIPE_PRICE_PRO_PROMO : env.STRIPE_PRICE_PRO_DEFAULT;
+    const { amount, currency, priceId } = checkoutQuote(req, env, data, ApiError);
     if (!liveStripeConfigured(env)) throw new ApiError(503, "live_stripe_not_configured");
     if (!priceId) throw new ApiError(503, "prices_not_configured");
-    const amount = promo ? PROMO_AMOUNT : REGULAR_AMOUNT;
-    if (data.expectedAmount !== undefined && data.expectedAmount !== amount) throw new ApiError(409, "price_changed");
     const price = await stripe(env, `prices/${encodeURIComponent(priceId)}`);
-    if (price.active !== true || price.currency !== "usd" || price.unit_amount !== amount || price.type !== "one_time" || price.livemode !== true) throw new ApiError(503, "price_configuration_mismatch");
+    if (price.active !== true || price.currency !== currency || price.unit_amount !== amount || price.type !== "one_time" || price.livemode !== true) throw new ApiError(503, "price_configuration_mismatch");
     returnOrigin(env);
     const id = crypto.randomUUID();
     const claim = randomToken();
-    await stmt(env, "INSERT INTO polaris_billing_purchase_intents(id,installation_hash,claim_hash,claim_expires_at,amount,created_at) VALUES(?,?,?,?,?,?)", id, row.id_hash, await hash(env.LICENSE_HASH_SECRET, `claim:${claim}`), Date.now() + DAY, amount, Date.now()).run();
+    await stmt(env, "INSERT INTO polaris_billing_purchase_intents(id,installation_hash,claim_hash,claim_expires_at,amount,currency,created_at) VALUES(?,?,?,?,?,?,?)", id, row.id_hash, await hash(env.LICENSE_HASH_SECRET, `claim:${claim}`), Date.now() + DAY, amount, currency, Date.now()).run();
     const session = await stripe(env, "checkout/sessions", { method: "POST", idempotencyKey: id, body: {
       ui_mode: "hosted_page",
       mode: "payment",
       billing_address_collection: "auto",
+      "adaptive_pricing[enabled]": "false",
       "phone_number_collection[enabled]": "false",
       "automatic_tax[enabled]": "false",
       allow_promotion_codes: "false",
@@ -305,7 +299,7 @@ async function route(req, env) {
     } });
     if (!session.id?.startsWith("cs_live_") || session.livemode !== true || new URL(session.url).origin !== "https://checkout.stripe.com") throw new ApiError(502, "invalid_live_checkout");
     await stmt(env, "UPDATE polaris_billing_purchase_intents SET session_id=? WHERE id=?", session.id, id).run();
-    return json({ checkoutUrl: session.url, purchaseId: id, claimToken: claim });
+    return json({ checkoutUrl: session.url, purchaseId: id, claimToken: claim, amount, currency });
   }
   if (path === "/api/checkout/web-session" && req.method === "POST") {
     if (req.headers.get("Origin") !== RETURN_ORIGIN) throw new ApiError(403, "origin_not_allowed");
@@ -314,31 +308,24 @@ async function route(req, env) {
     if (data.priceId !== undefined || data.amount !== undefined || data.returnUrl !== undefined || data.successUrl !== undefined || data.cancelUrl !== undefined || data.trial !== undefined) {
       throw new ApiError(400, "invalid_request");
     }
-    let amount = PROMO_AMOUNT;
-    let priceId = env.STRIPE_PRICE_PRO_PROMO;
     if (data.installationId !== undefined || data.discount === true) {
       if (typeof data.installationId !== "string") throw new ApiError(401, "invalid_installation");
-      const row = await installation(env, data.installationId, req.headers.get("X-Installation-Token"));
-      if (row.trial_ends_at <= Date.now()) {
-        amount = REGULAR_AMOUNT;
-        priceId = env.STRIPE_PRICE_PRO_DEFAULT;
-      }
+      await installation(env, data.installationId, req.headers.get("X-Installation-Token"));
     }
+    const { amount, currency, priceId } = checkoutQuote(req, env, data, ApiError);
     if (!liveStripeConfigured(env)) throw new ApiError(503, "live_stripe_not_configured");
     if (!priceId) throw new ApiError(503, "prices_not_configured");
-    if (data.expectedAmount !== undefined && data.expectedAmount !== amount) {
-      return json({ error: "price_changed", amount, currency: "usd", originalAmount: REGULAR_AMOUNT }, 409);
-    }
     const price = await stripe(env, `prices/${encodeURIComponent(priceId)}`);
-    if (price.active !== true || price.currency !== "usd" || price.unit_amount !== amount || price.type !== "one_time" || price.livemode !== true) throw new ApiError(503, "price_configuration_mismatch");
+    if (price.active !== true || price.currency !== currency || price.unit_amount !== amount || price.type !== "one_time" || price.livemode !== true) throw new ApiError(503, "price_configuration_mismatch");
     returnOrigin(env);
     const id = crypto.randomUUID();
     const claim = randomToken();
-    await stmt(env, "INSERT INTO polaris_billing_purchase_intents(id,installation_hash,claim_hash,claim_expires_at,amount,created_at) VALUES(?,?,?,?,?,?)", id, await webPurchaseHash(env, id), await hash(env.LICENSE_HASH_SECRET, `claim:${claim}`), Date.now() + DAY, amount, Date.now()).run();
+    await stmt(env, "INSERT INTO polaris_billing_purchase_intents(id,installation_hash,claim_hash,claim_expires_at,amount,currency,created_at) VALUES(?,?,?,?,?,?,?)", id, await webPurchaseHash(env, id), await hash(env.LICENSE_HASH_SECRET, `claim:${claim}`), Date.now() + DAY, amount, currency, Date.now()).run();
     const session = await stripe(env, "checkout/sessions", { method: "POST", idempotencyKey: id, body: {
       ui_mode: "hosted_page",
       mode: "payment",
       billing_address_collection: "auto",
+      "adaptive_pricing[enabled]": "false",
       "phone_number_collection[enabled]": "false",
       "automatic_tax[enabled]": "false",
       allow_promotion_codes: "false",
@@ -353,7 +340,7 @@ async function route(req, env) {
     } });
     if (!session.id?.startsWith("cs_live_") || session.livemode !== true || new URL(session.url).origin !== "https://checkout.stripe.com") throw new ApiError(502, "invalid_live_checkout");
     await stmt(env, "UPDATE polaris_billing_purchase_intents SET session_id=? WHERE id=?", session.id, id).run();
-    return json({ checkoutUrl: session.url, purchaseId: id, claimToken: claim, amount, currency: "usd", originalAmount: REGULAR_AMOUNT });
+    return json({ checkoutUrl: session.url, purchaseId: id, claimToken: claim, amount, currency });
   }
   if (path === "/api/web-purchases/claim" && req.method === "POST") {
     const data = await body(req);

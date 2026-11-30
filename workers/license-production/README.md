@@ -4,35 +4,21 @@ Separate from `polaris-license-test`. This Worker uses its own D1 database and i
 
 `GET /health` returns `env: "production"`. `billingReady` is true only when the live Stripe key, webhook secret, both Price IDs, signing secrets, and email binding are all present. Health alone does not prove a completed purchase.
 
-Checkout accepts only live Stripe sessions (`cs_live_`) and sends buyers back to `https://polaris-ai.work/v2/checkout-return/`. The return path is fixed in the Worker. A client cannot supply another URL. USD 19.99 is the regular one-time lifetime price. USD 12.90 applies only while an extension installation's server-recorded seven-day trial is still open. The client cannot choose or extend that window. Each license activates up to 3 browsers at a time (see Activation limit). Test-mode keys, test sessions, and localhost returns are rejected.
+Checkout accepts only live Stripe sessions (`cs_live_`) and sends buyers back to `https://polaris-ai.work/checkout-return/`. The return path is fixed in the Worker. A client cannot supply another URL.
 
-## Public website contract
+## Regional pricing
 
-These routes are for `https://polaris-ai.work` only. Anonymous website buyers get the USD 12.90 launch price.
+Cloudflare supplies the current network country in `request.cf.country`. Requests from mainland China (`CN`) receive a one-time CNY 42.00 price. Other and unknown countries receive USD 7.99. Language, billing address and client-supplied region fields do not select the price. The seven-day trial uses the same pricing. Each license allows three browser profiles.
 
-`GET /api/catalog` returns `{ serverTime, plans: [{ id: "pro", currency: "usd", amount: 1290, originalAmount: 1999, billing: "one_time", maxActivations: 3 }] }`.
+- `GET /api/catalog` returns the regional plan with `id`, `amount`, `currency`, `billing` and `maxActivations`. The authenticated extension uses `GET /api/plans?installationId=...`.
+- `POST /api/checkout/web-session` (website origin) and `POST /api/checkout/session` (installation token) require `planId`, `expectedAmount` and `expectedCurrency`. The Worker checks the network country again. A changed quote returns HTTP 409 before creating a purchase. A successful response includes `checkoutUrl`, `purchaseId`, `claimToken`, `amount` and `currency`.
+- Stripe Checkout charges the selected currency using automatic capture with adaptive pricing disabled. The production session keeps automatic tax and promotion codes disabled. The signed webhook retrieves the Stripe session and PaymentIntent and verifies paid status, succeeded status, amount and currency against the saved purchase. The website claims a confirmed license through `POST /api/web-purchases/claim` with `purchaseId` and `claimToken`.
 
-`POST /api/checkout/web-session` requires `Origin: https://polaris-ai.work`. An ordinary direct purchase is `{ planId: "pro", expectedAmount: 1290 }` and needs no installation. The response is `{ checkoutUrl, purchaseId, claimToken, amount, currency: "usd", originalAmount: 1999 }`. `checkoutUrl` is `https://checkout.stripe.com/...` and its path contains `cs_live_`. Stripe returns only to `https://polaris-ai.work/v2/checkout-return/?result=success&purchase=<purchaseId>` or the same path with `result=cancel`. `result=success` is not proof of payment.
+## Deployment
 
-When the body includes `installationId` (with `X-Installation-Token` for an existing installation row), the amount is USD 12.90 while that row's `trial_ends_at` is in the future and USD 19.99 after it. This route never creates that row. `discount: true` without that proof is rejected. `expectedAmount` is checked after the server chooses the amount. A mismatch returns `409` `{ error: "price_changed", amount, currency: "usd", originalAmount: 1999 }` and writes nothing. `returnUrl`, `priceId`, `amount`, and `trial` are rejected. Any other origin is `403`. Each accepted request creates one purchase and uses that id as the Stripe idempotency key. The route is rate-limited to 30 requests a minute per address.
-
-`POST /api/web-purchases/claim` with `{ purchaseId, claimToken }` returns `{ status }` until the live webhook has paid the order, then `{ status: "paid", licenseKey }`. The claim token is the proof, not the return query. The extension claim route cannot redeem that website purchase.
-
-`GET /api/plans` and `POST /api/checkout/session` remain installation routes. They require `X-Installation-Token`. Their amount is `1290` only while that installation's stored `trial_ends_at` is still in the future, otherwise `1999`. A client flag cannot select `1290`.
-
-The Chrome release calls this Worker only after `billingReady` is true. The test Worker is not part of that package.
-
-## Already configured
-
-- Worker: `polaris-license-production` on `workers.dev`
-- D1: `polaris-license-production`, binding `DB`
-- Plain vars: `ENVIRONMENT`, `PUBLIC_APP_URL`, `ALLOWED_ORIGINS`, `EMAIL_FROM_ADDRESS`
-- Email binding `EMAIL`, allowed sender `licenses@polaris-ai.work`
-- `LICENSE_HASH_SECRET` and `LICENSE_DELIVERY_ENCRYPTION_KEY` stored only as Worker secrets
-- Live Stripe key and webhook signing secret are Worker secrets and are not stored in this repository. Both live Price IDs are plain vars in `wrangler.jsonc`; a deploy replaces dashboard-only vars, so keep them there.
-- `ADMIN_TOKEN` (operator license grants) is a Worker secret; the local copy lives in the ignored `.admin-token`
-
-Webhook events the Worker handles: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `payment_intent.payment_failed`.
+1. Supply live one-time Price IDs in `wrangler.jsonc` for `STRIPE_PRICE_PRO_USD` (799 USD cents) and `STRIPE_PRICE_PRO_CNY` (4200 CNY fen). Both values are blank until configured. Keep the existing live signing, Stripe, email and D1 bindings. The existing purchase table stores the currency for each order.
+2. Keep the signed webhook subscribed to `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created` and `payment_intent.payment_failed`.
+3. Verify quotes from mainland and international networks, an intervening network change, Stripe Checkout in each currency, and single-license delivery on repeated webhook events in test mode before rollout.
 
 ## Operator-issued licenses
 

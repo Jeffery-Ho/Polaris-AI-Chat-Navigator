@@ -3,14 +3,15 @@ import assert from 'node:assert/strict';
 import { createBillingService } from '../src/billing-service.js';
 
 function fixture({ checkoutUrl = 'https://checkout.stripe.com/c/pay/cs_test_fixture', stripeMode = 'test' } = {}) {
- const local = {}; const requests = []; let paid = false; let valid = true; let offline = false; let checkoutCount = 0; let now = 1000000000;
+ const local = {}; const requests = []; let paid = false; let valid = true; let offline = false; let mainland = false; let checkoutCount = 0; let now = 1000000000;
  const storage = { async get(key) { return {[key]: structuredClone(local[key])}; }, async set(value) { Object.assign(local,structuredClone(value)); } };
  const fetch = async (url,options={}) => {
   if(offline)throw new Error('offline');
   const path=new URL(url).pathname; const data=options.body?JSON.parse(options.body):{};requests.push({path,data,headers:options.headers});
   if(path==='/api/trial/start')return Response.json({serverTime:now,trialEndsAt:now+604800000,offerEndsAt:now+604800000});
-  if(path==='/api/plans')return Response.json({serverTime:now,trialEndsAt:1000000000+604800000,offerEndsAt:1000000000+604800000,plans:[{id:'pro',amount:now<1000000000+604800000?1290:1999,originalAmount:1999,currency:'usd'}]});
-  if(path==='/api/checkout/session'){checkoutCount++;return Response.json({purchaseId:'purchase-1',claimToken:'secret-claim',checkoutUrl})}
+  if(path==='/api/plans')assert.equal(new URL(url).searchParams.has('billingRegion'),false);
+  if(path==='/api/plans')return Response.json({serverTime:now,trialEndsAt:1000000000+604800000,offerEndsAt:1000000000+604800000,plans:[{id:'pro',billing:'one_time',...(mainland ? {amount:4200,currency:'cny'} : {amount:799,currency:'usd'})}]});
+  if(path==='/api/checkout/session'){checkoutCount++;return Response.json({purchaseId:'purchase-1',claimToken:'secret-claim',amount:data.expectedAmount,currency:data.expectedCurrency,checkoutUrl})}
   if(path.endsWith('/status'))return Response.json({status:paid?'paid':'pending',activationReady:paid});
   if(path==='/api/licenses/claim'||path==='/api/licenses/redeem')return Response.json({activationToken:'device-secret',entitlement:{plan:'pro',status:'active',expiresAt:null},offlineUntil:now+86400000});
   if(path==='/api/licenses/validate')return Response.json({valid,entitlement:{plan:'pro',status:valid?'active':'revoked',expiresAt:null},offlineUntil:now+86400000});
@@ -19,11 +20,11 @@ function fixture({ checkoutUrl = 'https://checkout.stripe.com/c/pay/cs_test_fixt
   return Response.json({error:'unexpected'},{status:404});
  };
  const service=createBillingService({storage,fetch,now:()=>now,stripeMode});
- return {service,storage,local,requests,setPaid(){paid=true},revoke(){valid=false},setOffline(){offline=true},advance(ms){now+=ms},checkouts:()=>checkoutCount};
+ return {service,storage,local,requests,moveToMainland(){mainland=true},setPaid(){paid=true},revoke(){valid=false},setOffline(){offline=true},advance(ms){now+=ms},checkouts:()=>checkoutCount};
 }
 
 test('billing initializes one installation and never exposes credentials in UI state',async()=>{
- const f=fixture();const [a,b]=await Promise.all([f.service.getView(),f.service.getView()]);assert.equal(a.tier,'trial');assert.equal(b.tier,'trial');assert.equal(f.requests.filter(r=>r.path==='/api/trial/start').length,1);assert.equal(a.price.amount,1290);assert.equal(JSON.stringify(a).includes('installationToken'),false);
+ const f=fixture();const [a,b]=await Promise.all([f.service.getView(),f.service.getView()]);assert.equal(a.tier,'trial');assert.equal(b.tier,'trial');assert.equal(f.requests.filter(r=>r.path==='/api/trial/start').length,1);assert.equal(a.price.amount,799);assert.equal(JSON.stringify(a).includes('installationToken'),false);
 });
 
 test('concurrent checkout uses one purchase; only a confirmed claim enables Pro',async()=>{
@@ -43,13 +44,13 @@ test('trial expiry requires two replaceable platforms without restarting the tri
 });
 
 test('installation stays stable across worker restarts and deactivation requires server confirmation',async()=>{
- const f=fixture();await f.service.redeem('POL-PRIVATE-KEY');const old=f.requests.find(r=>r.path==='/api/trial/start').data.installationId;const restarted=createBillingService({storage:f.storage,fetch:async(url,options)=>{assert.equal(options.headers['X-Installation-Token'].length>=32,true);if(url.endsWith('/api/licenses/validate'))return Response.json({valid:true,entitlement:{plan:'pro',status:'active'},offlineUntil:Date.now()+10000});return Response.json({serverTime:Date.now(),plans:[{id:'pro',amount:1290,currency:'usd'}]})}});await restarted.getView();assert.equal(f.local['polaris-billing-v1'].installationId,old);await f.service.deactivate();assert.notEqual((await f.service.getView()).tier,'pro');
+ const f=fixture();await f.service.redeem('POL-PRIVATE-KEY');const old=f.requests.find(r=>r.path==='/api/trial/start').data.installationId;const restarted=createBillingService({storage:f.storage,fetch:async(url,options)=>{assert.equal(options.headers['X-Installation-Token'].length>=32,true);if(url.endsWith('/api/licenses/validate'))return Response.json({valid:true,entitlement:{plan:'pro',status:'active'},offlineUntil:Date.now()+10000});return Response.json({serverTime:Date.now(),plans:[{id:'pro',billing:'one_time',amount:799,currency:'usd'}]})}});await restarted.getView();assert.equal(f.local['polaris-billing-v1'].installationId,old);await f.service.deactivate();assert.notEqual((await f.service.getView()).tier,'pro');
 });
 
 test('cached access checks never start network requests and recovery can initialize a previously unavailable service',async()=>{
  const local={};let online=false,calls=0;
  const storage={async get(key){return {[key]:local[key]}},async set(value){Object.assign(local,value)}};
- const service=createBillingService({storage,fetch:async url=>{calls++;if(!online)return Response.json({error:'not_found'},{status:404});if(url.endsWith('/api/trial/start'))return Response.json({serverTime:1000,trialEndsAt:604801000,offerEndsAt:604801000});return Response.json({serverTime:1000,trialEndsAt:604801000,offerEndsAt:604801000,plans:[{id:'pro',currency:'usd',amount:1290}]})},now:()=>1000});
+ const service=createBillingService({storage,fetch:async url=>{calls++;if(!online)return Response.json({error:'not_found'},{status:404});if(url.endsWith('/api/trial/start'))return Response.json({serverTime:1000,trialEndsAt:604801000,offerEndsAt:604801000});return Response.json({serverTime:1000,trialEndsAt:604801000,offerEndsAt:604801000,plans:[{id:'pro',billing:'one_time',currency:'usd',amount:799}]})},now:()=>1000});
  assert.equal((await service.getAccess()).available,false);assert.equal(calls,0);assert.equal((await service.getView()).available,false);online=true;assert.equal((await service.refresh()).tier,'trial');
 });
 
@@ -61,21 +62,20 @@ test('content access is available while a license network request is still pendi
  const access=await Promise.race([service.getAccess(),new Promise(resolve=>setTimeout(()=>resolve(null),100))]);release();await refresh;assert.equal(access?.available,false);
 });
 
-test('an expired offer waits for server pricing and refreshes across the catalog cache interval',async()=>{
- const f=fixture();await f.service.getView();f.advance(604800000-1000);await f.service.refresh();
- const before=f.requests.length;f.advance(1001);
- assert.equal((await f.service.getAccess()).price,null);
- assert.equal(f.requests.length,before);
- assert.equal((await f.service.getView()).price.amount,1999);
- assert.equal(f.requests.length,before+1);
-});
-
-test('checkout crossing the offer deadline requires confirmation of the refreshed price',async()=>{
- const f=fixture();await f.service.getView();f.advance(604800001);
- await assert.rejects(f.service.checkout(),/price_changed/);
- assert.equal(f.checkouts(),0);
- assert.equal((await f.service.getView()).price.amount,1999);
- await f.service.checkout();assert.equal(f.checkouts(),1);
+test('trial expiry preserves the quote and mainland checkout confirms CNY', async () => {
+ const f = fixture();
+ await f.service.getView();
+ f.advance(604800001);
+ assert.equal((await f.service.getView()).price.amount, 799);
+ f.moveToMainland();
+ await assert.rejects(f.service.checkout({amount:799,currency:'usd'}), /price_changed/);
+ const regional = await f.service.getView();
+ assert.deepEqual(regional.price, {amount:4200, currency:"cny"});
+ await f.service.checkout(regional.price);
+ const checkout = f.requests.find(row => row.path === '/api/checkout/session');
+ assert.equal(Object.hasOwn(checkout.data, 'billingRegion'), false);
+ assert.equal(checkout.data.expectedAmount, 4200);
+ assert.equal(checkout.data.expectedCurrency, 'cny');
 });
 
 test('state from another license service registers again with the current one and keeps local choices',async()=>{
@@ -85,9 +85,25 @@ test('state from another license service registers again with the current one an
  assert.deepEqual(f.requests.find(r=>r.path==='/api/trial/start').data,{installationId:'old-id',installationToken:'old-token'});
  assert.equal(f.requests.some(r=>r.path==='/api/licenses/validate'),false);
  assert.equal(view.tier,'trial');assert.equal(view.hasPurchase,false);assert.deepEqual(view.platforms,['kimi','gemini']);
- assert.equal(f.local['polaris-billing-v1'].apiOrigin,'https://polaris-license-production.hexianji.workers.dev/*');
+ assert.equal(f.local['polaris-billing-v1'].apiOrigin,'https://license.polaris-ai.work/*');
  const again=fixture();again.local['polaris-billing-v1']=structuredClone(f.local['polaris-billing-v1']);
  await again.service.getView();assert.equal(again.requests.some(r=>r.path==='/api/trial/start'),false);
+});
+
+test('production custom domain preserves the entire existing license state and pending order offline', async () => {
+ const f = fixture();
+ const existing = {
+  apiOrigin:'https://polaris-license-production.hexianji.workers.dev/*',
+  installationId:'production-id', installationToken:'installation-token', trialEndsAt:1999999999,
+  platforms:['kimi','gemini'], activationToken:'device', entitlement:{status:'active'}, offlineUntil:9e15,
+  purchase:{purchaseId:'p',claimToken:'c',status:'pending'}
+ };
+ f.local['polaris-billing-v1'] = structuredClone(existing);
+ f.setOffline();
+ const view = await f.service.getAccess();
+ assert.equal(view.tier, 'pro');
+ assert.equal(view.hasPurchase, true);
+ assert.deepEqual(f.local['polaris-billing-v1'], {...existing, apiOrigin:'https://license.polaris-ai.work/*'});
 });
 
 test('live checkout accepts only a secure cs_live_ session',async()=>{
@@ -111,7 +127,7 @@ function slotFixture() {
  const fetch = async (url,options={}) => {
   const path=new URL(url).pathname; const data=options.body?JSON.parse(options.body):{}; requests.push({path,data});
   if(path==='/api/trial/start')return Response.json({serverTime:1,trialEndsAt:9e12,offerEndsAt:9e12});
-  if(path==='/api/plans')return Response.json({serverTime:1,plans:[{id:'pro',amount:1290,originalAmount:1999,currency:'usd'}]});
+  if(path==='/api/plans')return Response.json({serverTime:1,plans:[{id:'pro',billing:'one_time',amount:799,originalAmount:1999,currency:'usd'}]});
   if(path==='/api/licenses/redeem'){
    if(data.licenseKey==='POL-RATE')return Response.json({error:'rate_limited'},{status:429});
    if(data.licenseKey==='POL-BAD')return Response.json({error:'invalid_license'},{status:400});

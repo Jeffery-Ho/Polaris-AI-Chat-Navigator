@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises";
 import { BILLING_API_URL, BILLING_HOST_PERMISSION, billingHostPermission } from "../src/billing-config.js";
 
 test("release billing config calls only the production license worker", async () => {
-  assert.equal(BILLING_API_URL, "https://polaris-license-production.hexianji.workers.dev");
-  assert.equal(BILLING_HOST_PERMISSION, "https://polaris-license-production.hexianji.workers.dev/*");
+  assert.equal(BILLING_API_URL, "https://license.polaris-ai.work");
+  assert.equal(BILLING_HOST_PERMISSION, "https://license.polaris-ai.work/*");
   const source = await readFile(new URL("../src/billing-config.js", import.meta.url), "utf8");
   assert.equal(source.includes("polaris-license-test"), false);
   assert.equal(source.includes("cs_test_"), false);

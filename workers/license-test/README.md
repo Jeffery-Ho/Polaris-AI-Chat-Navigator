@@ -4,7 +4,7 @@ Independent test backend for the Polaris Pro review flow. The extension includes
 
 ## Scope and configuration
 
-- One-time USD pricing only: $12.90 for seven days after first use, then $19.99. Price IDs are server configuration; their Stripe amount/currency/type are verified before Checkout.
+- Fixed one-time price by current network country: USD 7.99 outside mainland China or CNY 42.00 within mainland China. Use test Price IDs for STRIPE_PRICE_PRO_USD and STRIPE_PRICE_PRO_CNY and subscribe to the payment events in the [production contract](../license-production/README.md). Price IDs are server configuration; their Stripe amount/currency/type are verified before Checkout.
 - Seven-day trial identity uses a random installation ID and independent secret, not a fingerprint. Reinstallation can create a new trial; no claim of abuse-proof trials.
 - Unlimited installation activations. Each activation gets a separate opaque credential. Deactivation invalidates its generation so an old credential cannot return to service.
 - Stripe operations require `sk_test_` or `rk_test_`. Live events, live objects and non-test Checkout sessions are rejected. This is deliberately not a production billing release.
@@ -34,10 +34,10 @@ All JSON APIs are HTTPS on deployment. Restrictive `ALLOWED_ORIGINS` is a browse
 | --- | --- | --- |
 | GET | `/health` | Public test environment/version |
 | POST | `/api/trial/start` | `{installationId, installationToken}`; idempotent trial registration |
-| GET | `/api/plans?installationId=...` | Authoritative prices, currency, trial/offer deadlines, server time |
-| POST | `/api/checkout/session` | `{planId: "pro", installationId, expectedAmount?}`; test Checkout URL + purchase claim; stale expected amounts return `409 price_changed` |
+| GET | `/api/plans?installationId=...` | Authoritative prices, currency, trial deadline, server time |
+| POST | `/api/checkout/session` | `{planId: "pro", installationId, expectedCurrency, expectedAmount}`; test Checkout URL + purchase claim; stale expected amounts return `409 price_changed` |
 | POST | `/api/stripe/webhook` | Raw body + signed Stripe header; durable idempotent fulfillment |
-| POST | `/api/checkout/web-session` | `{planId: "pro", expectedAmount?}` from an allowed website origin; $12.90 test Checkout URL, purchase ID and claim token, returning to that origin's `/checkout-return/` |
+| POST | `/api/checkout/web-session` | `{planId: "pro", expectedCurrency, expectedAmount}` from an allowed website origin; regional test Checkout URL, purchase ID and claim token, returning to that origin's `/checkout-return/` |
 | POST | `/api/web-purchases/claim` | `{purchaseId, claimToken}` for website purchases only; `pending` / `paid` + `licenseKey` / `failed` / `canceled` |
 | GET | `/api/purchases/:id/status` | Bearer claim token + `X-Installation-Id` + installation token |
 | POST | `/api/licenses/claim` | `{purchaseId, claimToken, installationId}`; active paid entitlement only |
@@ -85,6 +85,13 @@ Sources: [Stripe Checkout](https://docs.stripe.com/api/checkout/sessions/create)
 
 ## Current test resources
 
-The verified Stripe CLI sandbox is `JefferyHo` (`acct_1USTRNJPPURWPaDL`). It contains Polaris Pro (`prod_VXHBtYigjlCrJp`), USD 1290 / 1999 one-time prices and the signed test Webhook at `/api/stripe/webhook`. Their IDs are recorded in ignored local configuration; secret values are not committed. Stripe CLI OAuth can configure these resources, but its credentials are not a substitute for the Worker API key.
+The Stripe CLI sandbox is `JefferyHo` (`acct_1USTRNJPPURWPaDL`). Product `prod_VXHBtYigjlCrJp` retains the historical USD 1290 and 1999 prices. On 2026-11-30, test Worker version `5eb5f908-e015-4d7e-baa0-00d2c9a47cfc` switched to the following active one-time test prices:
+
+| Network region | Price | Stripe sandbox Price ID |
+| --- | --- | --- |
+| Mainland China | CNY 42.00 | `price_1UhLETJPPURWPaDLTCPvEwfj` |
+| Other or unknown | USD 7.99 | `price_1UhLESJPPURWPaDLZMqqf6Yq` |
+
+On an international network, the deployed catalog returned USD 799 cents. A hosted Checkout payment with a Stripe test card completed for USD 799 cents with `livemode: false`. Claim changed from `pending` before payment to `paid` with a license after webhook fulfillment. Stripe also confirmed the CNY Price belongs to the same product and has `active: true`, `type: one_time`, `livemode: false`, and `unit_amount: 4200`. The mainland network path was verified with simulated Cloudflare country metadata locally; this run did not include a mainland network or a hosted CNY payment.
 
 Cloudflare license-hash, delivery-encryption, Webhook signing and Stripe test API secrets are configured. The Stripe API key is stored in ignored local `.dev.vars` with owner-only permissions and as a Cloudflare secret. The transactional email provider key and verified sender address are still missing, so the durable delivery job remains queued and no license email has been delivered. The sandbox verification payment was refunded; its test license is revoked. No production payments or resources were changed.

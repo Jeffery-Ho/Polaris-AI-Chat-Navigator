@@ -48,7 +48,7 @@ test("production package retains the sidepanel and stable public resources", asy
 });
 
 test("production package reaches only the production license service", async () => {
-  assert.equal(distManifest.host_permissions.at(-1), "https://polaris-license-production.hexianji.workers.dev/*");
+  assert.equal(distManifest.host_permissions.at(-1), "https://license.polaris-ai.work/*");
   const root = new URL("../dist/", import.meta.url);
   const files = await readdir(root, { recursive: true });
   for (const file of files.filter((file) => /\.(js|json|html)$/.test(file))) {
