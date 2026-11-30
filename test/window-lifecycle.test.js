@@ -54,6 +54,7 @@ async function runAction({ storedWindow, getError = null, updateError = null, sy
   const noOpEvent = () => createEvent();
   const chrome = {
     action: { onClicked: action },
+    downloads: { onChanged: noOpEvent(), onErased: noOpEvent() },
     sidePanel: sidePanel ? {
       async setPanelBehavior(behavior) { calls.sidePanelBehaviors.push(behavior); if (behaviorError) throw behaviorError; }
     } : undefined,
@@ -212,6 +213,7 @@ async function runSidePanelReady() {
   const noOpEvent = () => createEvent();
   const chrome = {
     action: { onClicked: noOpEvent() },
+    downloads: { onChanged: noOpEvent(), onErased: noOpEvent() },
     runtime: {
       getURL(path) { return `chrome-extension://test/${path}`; },
       async sendMessage() {},

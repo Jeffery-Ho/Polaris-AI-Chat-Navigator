@@ -24,7 +24,16 @@ async function fixtureProxy(profile, fixtureURL, fixturePage) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
     "-subj", "/CN=Polaris local fixtures", "-keyout", pem, "-out", cert], { stdio: "ignore" });
   const deny = (_, res) => { res.writeHead(403); res.end(); };
+  const billingHost = "license.polaris-ai.work";
+  const trialEndsAt = Date.now() + 86400000;
   const pages = http.createServer((req, res) => {
+    if (req.headers.host === billingHost) {
+      const pathname = new URL(req.url, "https://" + billingHost).pathname;
+      if (!["/api/trial/start", "/api/plans"].includes(pathname)) return deny(req,res);
+      res.writeHead(200, {"content-type":"application/json"});
+      res.end(JSON.stringify({serverTime:Date.now(),trialEndsAt,plans:[{id:"pro",billing:"one_time",currency:"usd",amount:799}]}));
+      return;
+    }
     const session = key && ["A", "B"].find(s => fixtureURL(key, s) === "https://" + req.headers.host + req.url);
     if (!session) return deny(req, res);
     res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" });
@@ -37,7 +46,7 @@ async function fixtureProxy(profile, fixtureURL, fixturePage) {
     sockets.add(socket); socket.on("close", () => sockets.delete(socket)); socket.on("error", () => {});
   });
   proxy.on("connect", (req, socket, head) => {
-    if (!key || req.url !== new URL(fixtureURL(key)).host + ":443") return socket.destroy();
+    if (req.url !== billingHost + ":443" && (!key || req.url !== new URL(fixtureURL(key)).host + ":443")) return socket.destroy();
     socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
     if (head.length) socket.unshift(head);
     secure.emit("connection", socket);

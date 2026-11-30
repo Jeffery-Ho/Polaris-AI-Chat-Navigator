@@ -1,6 +1,6 @@
 import { BILLING_ERRORS } from "./billing-service.js";
 
-export function createBillingMessageHandler({ chrome, service }) {
+export function createBillingMessageHandler({ chrome, service, exportFile }) {
   const extensionUrl = new URL(chrome.runtime.getURL(""));
   function trustedPage(sender) {
     try {
@@ -14,6 +14,7 @@ export function createBillingMessageHandler({ chrome, service }) {
     if (!trustedPage(sender)) return { ok: false };
     try {
       switch (message.action) {
+        case "export-file": return await exportFile(message);
         case "get": return { ok: true, view: await service.getView() };
         case "refresh": return { ok: true, view: await service.refresh() };
         case "purchase-status": return { ok: true, view: await service.purchaseStatus() };

@@ -133,6 +133,8 @@ export function initializeSidepanel() {
     }
   });
   const conversationExport = createSidepanelConversationExport({ document, locale, appName: chrome.i18n.getMessage("extName"),
+    hasUnlimitedExports: () => billing.getView()?.fullAccess === true,
+    onDownload: fields => chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "export-file", ...fields }),
     async onRead() {
       const routeKey = state.routeKey; const tabId = state.sourceTabId;
       const generation = state.snapshot?.conversationIndex?.generation;

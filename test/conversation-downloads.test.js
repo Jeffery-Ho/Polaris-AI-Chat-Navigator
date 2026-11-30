@@ -1,0 +1,98 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createConversationDownloads } from "../src/conversation-downloads.js";
+import { createBillingMessageHandler } from "../src/billing-messages.js";
+
+function fixture() {
+  const store = {}, items = new Map(), listeners = {};
+  const env = {
+    tier: "free", date: new Date(2026, 11, 1, 23, 59), rejectNext: false,
+    chrome: {
+      runtime: { id: "polaris", getURL: () => "chrome-extension://polaris/" },
+      storage: { local: {
+        async get(key) { return { [key]: structuredClone(store[key]) }; },
+        async set(data) { Object.assign(store, structuredClone(data)); }
+      } },
+      downloads: {
+        onChanged: { addListener(fn) { listeners.change = fn; } },
+        onErased: { addListener(fn) { listeners.erased = fn; } },
+        async search(query) { return [...items.values()].filter(item => item.id === query.id || item.url === query.url); },
+        async download({ url }) {
+          if (env.rejectNext) { env.rejectNext = false; throw Error("user canceled"); }
+          const id = items.size + 1;
+          items.set(id, { id, url, state: "in_progress" });
+          return id;
+        }
+      }
+    }
+  };
+  let sequence = 0;
+  function initialize() {
+    const save = createConversationDownloads({ chrome: env.chrome, getAccess: async () => ({ fullAccess: ["pro", "trial"].includes(env.tier) }), now: () => env.date });
+    return () => save({ filename: "history.md", url: "blob:chrome-extension://polaris/" + ++sequence });
+  }
+  function settle(id, state) {
+    Object.assign(items.get(id), { state, endTime: env.date.toISOString() });
+    listeners.change({ id, state: { current: state } });
+  }
+  return { env, initialize, settle, store, items };
+}
+
+test("Free and unavailable profiles share three daily slots across parallel exports", async () => {
+  const { env, initialize, settle, store } = fixture();
+  const save = initialize();
+  env.tier = "unavailable";
+  const results = await Promise.all([save(), save(), save(), save()]);
+  assert.deepEqual(results.map(r => r.ok), [true, true, true, false]);
+  assert.equal(results[3].error, "export_limit_reached");
+  settle(1, "complete"); settle(2, "interrupted"); settle(3, "complete");
+  env.rejectNext = true;
+  assert.equal((await save()).error, "export_failed");
+  assert.equal((await save()).ok, true);
+  settle(4, "complete");
+  assert.equal((await save()).error, "export_limit_reached");
+  assert.deepEqual(store["polaris-conversation-downloads"].pending, []);
+  env.date = new Date(2026, 11, 2, 0, 1);
+  assert.equal((await save()).ok, true);
+});
+
+test("restarting reconciles completed downloads and assigns overnight completions to the new day", async () => {
+  const { env, initialize, items, store } = fixture();
+  let save = initialize();
+  await save(); await save(); await save();
+  // The worker stopped after starting download #1, before persisting its ID.
+  store["polaris-conversation-downloads"].pending[0] = { url: items.get(1).url };
+  items.get(1).state = "complete";
+  items.get(1).endTime = env.date.toISOString();
+  env.date = new Date(2026, 11, 2, 0, 1);
+  items.get(2).state = "complete";
+  items.get(2).endTime = env.date.toISOString();
+  items.get(3).state = "interrupted";
+  save = initialize();
+  assert.deepEqual((await Promise.all([save(), save(), save()])).map(r => r.ok), [true, true, false]);
+  assert.equal(store["polaris-conversation-downloads"].completed, 1);
+});
+
+test("Pro and active trial export without consuming daily slots", async () => {
+  const { env, initialize, store } = fixture();
+  const save = initialize();
+  for (const tier of ["pro", "trial"]) {
+    env.tier = tier;
+    for (let n = 0; n < 4; n++) assert.equal((await save()).ok, true);
+  }
+  assert.equal(store["polaris-conversation-downloads"], undefined);
+});
+
+test("only extension pages can start an export with a local blob and supported filename", async () => {
+  const { env, items } = fixture();
+  const exportFile = createConversationDownloads({ chrome: env.chrome, getAccess: async () => ({ fullAccess: true }) });
+  const handle = createBillingMessageHandler({ chrome: env.chrome, service: {}, exportFile });
+  const message = { action: "export-file", filename: "test.html", url: "blob:chrome-extension://polaris/123" };
+  const page = { id: "polaris", url: "chrome-extension://polaris/sidepanel.html" };
+  assert.equal((await handle(message, { ...page, url: "https://example.org" })).ok, false);
+  for (const changes of [{ url: "https://example.org" }, { url: "blob:chrome-extension://other/123" }, { filename: "../escaped.md" }, { filename: "app.exe" }]) {
+    assert.equal((await handle({ ...message, ...changes }, page)).error, "export_failed");
+  }
+  assert.equal(items.size, 0);
+  assert.equal((await handle(message, page)).ok, true);
+});

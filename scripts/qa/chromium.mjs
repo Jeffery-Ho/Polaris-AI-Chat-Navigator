@@ -29,7 +29,7 @@ async function devtools(profile) {
   return {call,close:()=>socket.close()};
 }
 
-export async function launch({ browser, profile, out, packagePath, fixturePage, fixtureURL, until }) {
+export async function launch({ browser, profile, out, packagePath, fixturePage, fixtureURL, until, tier }) {
   const isEdge = browser === "edge";
   const executablePath = process.env[isEdge ? "POLARIS_EDGE_PATH" : "POLARIS_CHROME_PATH"];
   assert.ok(executablePath,"缺少 " + (isEdge ? "POLARIS_EDGE_PATH" : "POLARIS_CHROME_PATH"));
@@ -58,7 +58,15 @@ export async function launch({ browser, profile, out, packagePath, fixturePage, 
     await until(async () => (await cdp.call("Runtime.evaluate",{expression:'typeof chrome !== "undefined" && !!chrome.storage',returnByValue:true},setup)).result.value, "候选包后台扩展 API 初始化超时");
     const build = await cdp.call("Runtime.evaluate",{expression:"chrome.runtime.getManifest().version",returnByValue:true},setup);
     assert.equal(build.result.value,manifest.version,"安装版本与候选包不一致");
-    const stored = await cdp.call("Runtime.evaluate",{expression:'chrome.storage.local.set({"polaris-onboarding-version":1,"polaris-release-notice-version":chrome.runtime.getManifest().version})',awaitPromise:true},setup);
+    const fixtureState = {
+      "polaris-onboarding-version":1, "polaris-release-notice-version":manifest.version,
+      "polaris-billing-v1":{
+        installationId:"offline-fixture", installationToken:"offline-fixture-installation-token",
+        apiOrigin:"https://license.polaris-ai.work/*", trialEndsAt:Date.now() + (tier === "free" ? -1 : 86400000),
+        platforms:["chatgpt","gemini"]
+      }
+    };
+    const stored = await cdp.call("Runtime.evaluate",{expression:"chrome.storage.local.set(" + JSON.stringify(fixtureState) + ")",awaitPromise:true},setup);
     await cdp.call("Target.detachFromTarget",{sessionId:setup});
     if (stored.exceptionDetails) throw Error(worker.url() + ": " + stored.exceptionDetails.exception?.description);
     const { product, userAgent } = await cdp.call("Browser.getVersion");
@@ -74,7 +82,7 @@ export async function launch({ browser, profile, out, packagePath, fixturePage, 
       }
       return route.abort();
     });
-    const page = await context.newPage();
+    let page = await context.newPage();
     await page.bringToFront();
     let sessionId;
     let actions = [];
@@ -88,7 +96,10 @@ export async function launch({ browser, profile, out, packagePath, fixturePage, 
     return {
       version,downloadDir,
       async begin(key) { fixtureKey=key; actions = []; await context.tracing.start({screenshots:true,snapshots:true}); },
-      async goto(url) { await page.goto(url,{timeout:15000}); },
+      async goto(url, newTab = false) {
+        if (newTab) { page = await context.newPage(); await page.bringToFront(); }
+        await page.goto(url,{timeout:15000});
+      },
       source:(fn,arg)=>page.evaluate(fn,arg),
       async openPanel() {
         const all = async () => (await cdp.call("Target.getTargets")).targetInfos;

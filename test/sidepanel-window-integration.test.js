@@ -1469,7 +1469,7 @@ test("recognition guidance is a Maker row that follows reply and expansion state
   } finally { s.dom.window.close(); }
 });
 
-test("global conversation copy lives in the content area and works while focused on a chapter", async () => {
+test("global conversation export lives in the content area and works while focused on a chapter", async () => {
   const s = await boot('sidepanel', { locale: 'en' });
   try {
     const copied = [];
@@ -1488,7 +1488,7 @@ test("global conversation copy lives in the content area and works while focused
     const globalCopy = s.win.document.querySelector('.window-body > .conversation-actions .conversation-copy-button');
     assert.ok(globalCopy); assert.equal(s.win.document.querySelector('.window-tabs .conversation-copy-button'), null);
     globalCopy.click(); await new Promise(resolve => setTimeout(resolve, 0));
-    assert.match(copied[0], /Original question[\s\S]*First body[\s\S]*Second body/);
+    assert.deepEqual(copied, []);
     assert.ok(s.win.document.querySelector('.conversation-export-dialog[open]'));
     s.send({ type: 'POLARIS_WINDOW_STATE', tabId: 7, snapshot: { ...s.snapshot, routeKey: 'https://chatgpt.com/c/two' } });
     assert.equal(s.win.document.querySelector('.conversation-export-dialog'), null);

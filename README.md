@@ -136,7 +136,7 @@ License installation and activation credentials remain separate in `chrome.stora
 
 ## Pro test integration
 
-Settings → Pro and license provides lifetime purchase, redemption, recovery and device deactivation. The seven-day trial and trial expiry use the same lifetime price: CNY 42 on mainland China networks and USD 7.99 elsewhere. Pro exports are unlimited. Successfully initialized Free installations choose any two replaceable platforms and do not enable retention of unmounted messages or loaded-message text search. Conversation content remains in page memory only. Until the test service initializes successfully, current installations keep their existing behavior without a fabricated Pro status.
+Settings → Pro and license provides lifetime purchase, redemption, recovery and device deactivation. The seven-day trial and trial expiry use the same lifetime price: CNY 42 on mainland China networks and USD 7.99 elsewhere. Free profiles can export three conversation files per local calendar day. Pro and active trials include unlimited exports. Successfully initialized Free installations choose any two replaceable platforms and do not enable retention of unmounted messages or loaded-message text search. Conversation content remains in page memory only. Until the test service initializes successfully, current installations keep their existing behavior without a fabricated Pro status.
 
 The background service owns installation credentials, pending purchase claims and per-device activation tokens in local storage. The UI receives only public license state. Payments use the test Worker at `polaris-license-test.hexianji.workers.dev`; secret keys stay server-side. The deployed test Worker and D1 have passed a real Stripe sandbox purchase, Webhook fulfillment, idempotent claim, cross-installation redemption, deactivation/reactivation and refund revocation. The WORK extension has also displayed an active Pro license through live redemption. Expired promotional quotes wait for refreshed server pricing; a changed price requires confirmation before a new Checkout opens. Transactional email remains unconfigured. Deployment configuration is documented in [the test Worker README](workers/license-test/README.md).
 
@@ -152,7 +152,7 @@ Do not commit `dist/` or load `dist.zip` as the extension. The release workflow 
 
 Store descriptions and marketplace copy rules are maintained in [store-listing.md](store-listing.md).
 
-Current version: `1.7.0(469)`
+Current version: `1.8.0(470)`
 
 ## License
 
