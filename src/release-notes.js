@@ -1,8 +1,8 @@
 const RELEASE_NOTES = Object.freeze([
   {
     version: "1.8.0",
-    en: { title: "Daily exports for Free", changes: ["Export up to three Markdown or HTML files per day on Free. Pro and the seven-day trial include unlimited exports."] },
-    zh: { title: "免费版每日导出", changes: ["免费版每天可导出 3 个 Markdown 或 HTML 文件。Pro 和七天试用期间不限次数。"] }
+    en: { title: "Fixes and improvements", changes: ["Fixed issues and improved the user experience."] },
+    zh: { title: "体验优化", changes: ["修复问题，优化体验。"] }
   },
   {
     version: "1.7.0",
