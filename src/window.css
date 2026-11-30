@@ -144,7 +144,7 @@ button { color: inherit; }
 .window-search-bar {
   position: sticky;
   top: var(--window-header-height, 0px);
-  transition: top 160ms var(--polaris-ease), border-color var(--window-fast-duration) var(--polaris-ease), box-shadow var(--window-fast-duration) var(--polaris-ease);
+  transition: top 160ms var(--polaris-ease);
   z-index: 3;
   margin: 0 calc(var(--polaris-space-4) * -1);
   padding: var(--polaris-space-3) var(--polaris-space-4) var(--polaris-space-2);
@@ -154,8 +154,19 @@ button { color: inherit; }
 
 #polaris-window[data-search-stuck] > .window-search-bar {
   top: 0;
-  border-bottom-color: var(--polaris-border);
-  box-shadow: 0 8px 16px -14px rgba(0, 0, 0, 0.35);
+  background: transparent;
+}
+
+#polaris-window[data-search-stuck] > .window-search-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 -28px;
+  z-index: -1;
+  pointer-events: none;
+  background: color-mix(in srgb, var(--window-header-background) 82%, transparent);
+  backdrop-filter: blur(10px);
+  -webkit-mask-image: linear-gradient(to bottom, black calc(100% - 38px), transparent);
+  mask-image: linear-gradient(to bottom, black calc(100% - 38px), transparent);
 }
 
 .window-search-bar .window-search {
