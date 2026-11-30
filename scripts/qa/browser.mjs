@@ -47,8 +47,8 @@ async function verifyExport(key, session, format = "md", expectLimit = false) {
     await until(() => runner.panel(() => !!document.querySelector(".conversation-export-save .conversation-export-lock")), "未同步其他标签页用完的额度");
   }
   await until(() => runner.panel(format => {
-    const dialog = document.querySelector("dialog[open]");
-    const button = dialog?.querySelector(".conversation-export-save");
+    const dialog = document.querySelector(".conversation-export-dialog[open]:not(.conversation-export-limit)");
+    const button = dialog?.querySelector(".conversation-export-footer > .conversation-export-save");
     if (!button) return false;
     dialog.querySelector('[data-format="' + format + '"]').click();
     button.click(); return true;
