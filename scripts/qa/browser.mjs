@@ -117,26 +117,27 @@ async function runPlatform(key) {
       await until(() => runner.panel(text => [...document.querySelectorAll(".chapter-node-title")].some(n => n.textContent.includes(text)), a.prompts[0]), "目录未收到首轮消息 " + a.prompts[0]);
     });
     await step(async () => {
-      await until(() => runner.panel(([prompt, heading]) => {
-        const titles = [...document.querySelectorAll(".chapter-node-title")];
-        if (titles.some(n => n.textContent.includes(heading))) return true;
-        const parent = titles.find(n => n.textContent.includes(prompt));
-        if (parent?.getAttribute("aria-expanded") === "false") parent.click();
-        return false;
-      }, [a.prompts[0], a.heading]), "目录未生成跳转标题 " + a.heading);
       await runner.source(() => { document.querySelector("main").scrollTop = 0; });
       assert.equal(await runner.source(() => {
         const main = document.querySelector("main").getBoundingClientRect();
         return document.querySelector("#fixture-heading").getBoundingClientRect().top < main.bottom;
       }), false, "跳转前目标应在滚动容器外");
-      await runner.panel(text => {
-        const title = [...document.querySelectorAll(".chapter-node-title")].find(n => n.textContent.includes(text));
-        if (!title) throw Error("找不到跳转标题 " + text);
+      // Scrolling the source can redraw the outline. Resolve the heading and
+      // activate its menu in the same panel task after the source has scrolled.
+      await until(() => runner.panel(([prompt, heading]) => {
+        const titles = [...document.querySelectorAll(".chapter-node-title")];
+        const title = titles.find(node => node.textContent.includes(heading));
+        if (!title) {
+          const parent = titles.find(node => node.textContent.includes(prompt));
+          if (parent?.getAttribute("aria-expanded") === "false") parent.click();
+          return false;
+        }
         title.closest(".chapter-node-row").querySelector(".chapter-node-dot").click();
         const locate = [...document.querySelectorAll(".chapter-menu-item")].find(n => /定位原文|Locate in conversation/i.test(n.textContent));
         if (!locate || locate.disabled) throw Error("定位操作不可用");
         locate.click();
-      }, a.heading);
+        return true;
+      }, [a.prompts[0], a.heading]), "目录未能跳转至 " + a.heading);
       await until(() => runner.source(() => {
         const r = document.querySelector("#fixture-heading").getBoundingClientRect();
         const main = document.querySelector("main").getBoundingClientRect();
