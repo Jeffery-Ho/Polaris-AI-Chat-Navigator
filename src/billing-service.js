@@ -165,7 +165,9 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
       // Server state recorded by another license service (the test Worker before
       // 1.5.11) is unknown here: keep the local identity and choices, and register again.
       const origin = billingHostPermission(apiUrl);
-      if (data.apiOrigin !== origin) {
+      if (data.apiOrigin === "https://polaris-license-production.hexianji.workers.dev/*" && origin === "https://license.polaris-ai.work/*") {
+        data.apiOrigin = origin;
+      } else if (data.apiOrigin !== origin) {
         const { installationId, installationToken, firstOpenedAt, platforms = [], recentPlatforms = [] } = data;
         data = { installationId, installationToken, firstOpenedAt, platforms, recentPlatforms, apiOrigin: origin };
       }

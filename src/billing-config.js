@@ -1,4 +1,4 @@
-export const BILLING_API_URL = "https://polaris-license-production.hexianji.workers.dev";
+export const BILLING_API_URL = "https://license.polaris-ai.work";
 export const BILLING_STRIPE_MODE = "live";
 
 export function billingHostPermission(apiUrl = BILLING_API_URL) {

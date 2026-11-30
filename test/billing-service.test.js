@@ -85,9 +85,25 @@ test('state from another license service registers again with the current one an
  assert.deepEqual(f.requests.find(r=>r.path==='/api/trial/start').data,{installationId:'old-id',installationToken:'old-token'});
  assert.equal(f.requests.some(r=>r.path==='/api/licenses/validate'),false);
  assert.equal(view.tier,'trial');assert.equal(view.hasPurchase,false);assert.deepEqual(view.platforms,['kimi','gemini']);
- assert.equal(f.local['polaris-billing-v1'].apiOrigin,'https://polaris-license-production.hexianji.workers.dev/*');
+ assert.equal(f.local['polaris-billing-v1'].apiOrigin,'https://license.polaris-ai.work/*');
  const again=fixture();again.local['polaris-billing-v1']=structuredClone(f.local['polaris-billing-v1']);
  await again.service.getView();assert.equal(again.requests.some(r=>r.path==='/api/trial/start'),false);
+});
+
+test('production custom domain preserves the entire existing license state and pending order offline', async () => {
+ const f = fixture();
+ const existing = {
+  apiOrigin:'https://polaris-license-production.hexianji.workers.dev/*',
+  installationId:'production-id', installationToken:'installation-token', trialEndsAt:1999999999,
+  platforms:['kimi','gemini'], activationToken:'device', entitlement:{status:'active'}, offlineUntil:9e15,
+  purchase:{purchaseId:'p',claimToken:'c',status:'pending'}
+ };
+ f.local['polaris-billing-v1'] = structuredClone(existing);
+ f.setOffline();
+ const view = await f.service.getAccess();
+ assert.equal(view.tier, 'pro');
+ assert.equal(view.hasPurchase, true);
+ assert.deepEqual(f.local['polaris-billing-v1'], {...existing, apiOrigin:'https://license.polaris-ai.work/*'});
 });
 
 test('live checkout accepts only a secure cs_live_ session',async()=>{

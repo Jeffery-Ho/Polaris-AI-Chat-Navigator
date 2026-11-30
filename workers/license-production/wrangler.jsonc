@@ -5,6 +5,7 @@
   "compatibility_date": "2026-11-09",
   "workers_dev": true,
   "preview_urls": false,
+  "routes": [{ "pattern": "license.polaris-ai.work", "custom_domain": true }],
   "vars": {
     "ENVIRONMENT": "production",
     "PUBLIC_APP_URL": "https://polaris-ai.work",
