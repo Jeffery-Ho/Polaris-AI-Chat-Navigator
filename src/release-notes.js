@@ -1,8 +1,8 @@
 const RELEASE_NOTES = Object.freeze([
   {
     version: "1.7.0",
-    en: { title: "Regional lifetime pricing", changes: ["Pro is a one-time purchase of ¥42 on mainland China networks or US$7.99 elsewhere. The price stays the same throughout and after the seven-day trial.", "Pro includes unlimited exports."] },
-    zh: { title: "Pro 地区买断价", changes: ["按当前网络地区购买 Pro，中国大陆 ¥42，其他地区 US$7.99。七天试用期间与到期后同价。", "Pro 导出不限次数。"] }
+    en: { title: "Unlimited Pro exports", changes: ["Export outlines to Markdown or HTML as often as you like with Pro."] },
+    zh: { title: "Pro 导出不限次数", changes: ["使用 Pro 可不限次数地将大纲导出为 Markdown 或 HTML。"] }
   },
   {
     version: "1.6.0",
