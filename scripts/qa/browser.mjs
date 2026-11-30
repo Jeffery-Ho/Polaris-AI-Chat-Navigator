@@ -43,17 +43,28 @@ async function verifyExport(key, session, format = "md", expectLimit = false) {
   }, "导出数据尚未就绪");
   if (runner.clickPanel) await runner.clickPanel(".conversation-copy-button");
   else await runner.panel(() => document.querySelector(".conversation-copy-button").click());
+  if (expectLimit) {
+    await until(() => runner.panel(() => !!document.querySelector(".conversation-export-save .conversation-export-lock")), "未同步其他标签页用完的额度");
+  }
   await until(() => runner.panel(format => {
-    const dialog = document.querySelector("dialog[open]");
-    const button = dialog?.querySelector(".conversation-export-save");
+    const dialog = document.querySelector(".conversation-export-dialog[open]:not(.conversation-export-limit)");
+    const button = dialog?.querySelector(".conversation-export-footer > .conversation-export-save");
     if (!button) return false;
     dialog.querySelector('[data-format="' + format + '"]').click();
     button.click(); return true;
   }, format), "导出对话框未打开");
   if (expectLimit) {
-    await until(() => runner.panel(() => /3 free exports|3 次免费导出/.test(document.querySelector("dialog[open] [role=alert]")?.textContent)), "未显示每日导出限额");
+    const confirm = "dialog.conversation-export-limit[open]";
+    await until(() => runner.panel(selector => !!document.querySelector(selector), confirm), "未显示导出额度确认弹窗");
+    const buttons = await runner.panel(selector => [...document.querySelector(selector).querySelectorAll("button")].map(button => button.textContent), confirm);
+    assert.deepEqual(buttons, ["Wait until tomorrow", "Unlock Pro now"]);
+    await runner.clickPanel(confirm + " .conversation-export-wait");
+    await until(() => runner.panel(() => !document.querySelector(".conversation-export-limit[open]") && !!document.querySelector(".conversation-export-dialog[open]")), "等待操作未返回导出窗口");
+    await runner.clickPanel(".conversation-export-footer .conversation-export-save");
+    await until(() => runner.panel(selector => !!document.querySelector(selector), confirm), "无法再次查看额度选项");
+    await runner.clickPanel(confirm + " .conversation-export-save");
+    await until(() => runner.panel(() => !document.querySelector(".conversation-export-dialog[open]") && !!document.querySelector(".billing-page .billing-title")), "升级操作未打开 Pro 页面");
     assert.equal((await readdir(runner.downloadDir)).some(name => /\.(md|html)$/.test(name)), false);
-    await runner.panel(() => document.querySelector(".conversation-export-close").click());
     return;
   }
   const markdown = await until(async () => {
@@ -67,7 +78,7 @@ async function verifyExport(key, session, format = "md", expectLimit = false) {
   for (const token of [...prompts, heading, listItem, tableCell, code]) assert.ok(markdown.includes(token), '导出缺少 ' + token);
   for (const token of expected(session === "A" ? "B" : "A").prompts) assert.ok(!markdown.includes(token), '导出混入其他会话 ' + token);
   if (browser === "chrome") {
-    await runner.panel(() => document.querySelector(".conversation-export-copy-prompt").click());
+    await runner.clickPanel(".conversation-export-copy-prompt");
     const prompt = await runner.panel(() => document.querySelector(".conversation-export-prompt").textContent);
     await until(async () => await runner.panel(() => navigator.clipboard.readText()) === prompt, "未复制接续对话 Prompt");
 
@@ -106,26 +117,27 @@ async function runPlatform(key) {
       await until(() => runner.panel(text => [...document.querySelectorAll(".chapter-node-title")].some(n => n.textContent.includes(text)), a.prompts[0]), "目录未收到首轮消息 " + a.prompts[0]);
     });
     await step(async () => {
-      await until(() => runner.panel(([prompt, heading]) => {
-        const titles = [...document.querySelectorAll(".chapter-node-title")];
-        if (titles.some(n => n.textContent.includes(heading))) return true;
-        const parent = titles.find(n => n.textContent.includes(prompt));
-        if (parent?.getAttribute("aria-expanded") === "false") parent.click();
-        return false;
-      }, [a.prompts[0], a.heading]), "目录未生成跳转标题 " + a.heading);
       await runner.source(() => { document.querySelector("main").scrollTop = 0; });
       assert.equal(await runner.source(() => {
         const main = document.querySelector("main").getBoundingClientRect();
         return document.querySelector("#fixture-heading").getBoundingClientRect().top < main.bottom;
       }), false, "跳转前目标应在滚动容器外");
-      await runner.panel(text => {
-        const title = [...document.querySelectorAll(".chapter-node-title")].find(n => n.textContent.includes(text));
-        if (!title) throw Error("找不到跳转标题 " + text);
+      // Scrolling the source can redraw the outline. Resolve the heading and
+      // activate its menu in the same panel task after the source has scrolled.
+      await until(() => runner.panel(([prompt, heading]) => {
+        const titles = [...document.querySelectorAll(".chapter-node-title")];
+        const title = titles.find(node => node.textContent.includes(heading));
+        if (!title) {
+          const parent = titles.find(node => node.textContent.includes(prompt));
+          if (parent?.getAttribute("aria-expanded") === "false") parent.click();
+          return false;
+        }
         title.closest(".chapter-node-row").querySelector(".chapter-node-dot").click();
         const locate = [...document.querySelectorAll(".chapter-menu-item")].find(n => /定位原文|Locate in conversation/i.test(n.textContent));
         if (!locate || locate.disabled) throw Error("定位操作不可用");
         locate.click();
-      }, a.heading);
+        return true;
+      }, [a.prompts[0], a.heading]), "目录未能跳转至 " + a.heading);
       await until(() => runner.source(() => {
         const r = document.querySelector("#fixture-heading").getBoundingClientRect();
         const main = document.querySelector("main").getBoundingClientRect();
@@ -184,7 +196,7 @@ try {
       try {
         for (const [index, format] of ["md","html","md","html"].entries()) {
           const session = index % 2 ? "B" : "A";
-          await runner.goto(fixtureURL(key,session), index === 1);
+          await runner.goto(fixtureURL(key,session), index === 1 || index === 3);
           await runner.openPanel();
           await until(() => runner.panel(() => {
             const tab = document.querySelector('[data-window-tab="chapters"]');

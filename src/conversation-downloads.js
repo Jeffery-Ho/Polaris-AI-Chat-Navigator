@@ -5,11 +5,12 @@ function localDay(date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
 }
 
-export function createConversationDownloads({ chrome, getAccess, now = () => new Date() }) {
+export function createConversationDownloads({ chrome, getAccess, onQuotaChanged = () => {}, now = () => new Date() }) {
   const { downloads } = chrome;
   const storage = chrome.storage.local;
   const blobPrefix = "blob:" + chrome.runtime.getURL("");
   let tail = Promise.resolve();
+  const starting = new Set();
 
   function serial(operation) {
     const result = tail.then(operation);
@@ -17,8 +18,8 @@ export function createConversationDownloads({ chrome, getAccess, now = () => new
     return result;
   }
 
-  async function read() {
-    const day = localDay(now());
+  async function read(date = now()) {
+    const day = localDay(date);
     const record = (await storage.get(key))[key];
     return {
       day,
@@ -37,16 +38,31 @@ export function createConversationDownloads({ chrome, getAccess, now = () => new
   // Recover after a browser restart, including a suspension between download()
   // and recording its numeric ID. The blob URL is unique to this export.
   async function reconcile(record) {
+    let changed = false;
+    const previousCount = record.pending.length;
     for (const reservation of record.pending.slice()) {
+      if (starting.has(reservation.url)) continue;
       const query = reservation.id === undefined ? { url: reservation.url } : { id: reservation.id };
       const [item] = await downloads.search(query);
       if (item?.state === "in_progress") {
+        if (reservation.id === item.id) continue;
+        changed = true;
         reservation.id = item.id;
         delete reservation.url;
       } else {
+        changed = true;
         finish(record, reservation, item?.state, item?.endTime);
       }
     }
+    if (changed) {
+      await storage.set({ [key]: record });
+      if (previousCount !== record.pending.length) onQuotaChanged();
+    }
+  }
+
+  async function writeQuotaChange(record) {
+    await storage.set({ [key]: record });
+    onQuotaChanged();
   }
 
   function onTerminal(id, state, observedAt) {
@@ -55,7 +71,7 @@ export function createConversationDownloads({ chrome, getAccess, now = () => new
       const entry = record.pending.find(item => item.id === id);
       if (!entry) return;
       finish(record, entry, state, observedAt);
-      await storage.set({ [key]: record });
+      await writeQuotaChange(record);
     });
   }
 
@@ -67,46 +83,71 @@ export function createConversationDownloads({ chrome, getAccess, now = () => new
   downloads.onErased.addListener(id => onTerminal(id, "erased", now()));
   void serial(async () => {
     const record = await read();
-    if (record.pending.length) {
-      await reconcile(record);
-      await storage.set({ [key]: record });
-    }
+    await reconcile(record);
   });
 
-  return async ({ filename, url }) => {
+  function getQuota() {
+    return serial(async () => {
+      const date = now();
+      const record = await read(date);
+      await reconcile(record);
+      const unlimited = (await getAccess()).fullAccess === true;
+      const pending = record.pending.length;
+      const resetAt = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+      return { unlimited, completed: record.completed, pending, limit: dailyLimit,
+        remaining: unlimited ? null : Math.max(0, dailyLimit - record.completed - pending), resetAt };
+    });
+  }
+
+  async function exportFile({ filename, url }) {
     if (typeof url !== "string" || !url.startsWith(blobPrefix) ||
         typeof filename !== "string" || !/^[^/\\\u0000-\u001f]+\.(?:md|html)$/.test(filename)) {
       return { ok: false, error: "export_failed" };
     }
     try {
-      return await serial(async () => {
-        const options = { url, filename };
-        if ((await getAccess()).fullAccess) {
-          await downloads.download(options);
-          return { ok: true };
-        }
+      const options = { url, filename };
+      if ((await getAccess()).fullAccess) {
+        await downloads.download(options);
+        return { ok: true };
+      }
+      const error = await serial(async () => {
         const record = await read();
         await reconcile(record);
         if (record.completed + record.pending.length >= dailyLimit) {
-          await storage.set({ [key]: record });
-          return { ok: false, error: "export_limit_reached" };
+          return record.completed >= dailyLimit ? "export_limit_reached" : "export_pending";
         }
-        const reservation = { url };
-        record.pending.push(reservation);
-        await storage.set({ [key]: record });
-        try {
-          reservation.id = await downloads.download(options);
-        } catch (error) {
-          finish(record, reservation, "interrupted");
-          await storage.set({ [key]: record });
-          throw error;
-        }
-        delete reservation.url;
-        await storage.set({ [key]: record });
-        return { ok: true };
+        record.pending.push({ url });
+        await writeQuotaChange(record);
+        starting.add(url);
       });
+      if (error) return { ok: false, error };
+
+      // The Save As prompt can remain open. Other panels must still be able
+      // to read the reserved quota while the browser waits for a choice.
+      let id;
+      try {
+        id = await downloads.download(options);
+      } finally {
+        await serial(async () => {
+          starting.delete(url);
+          const record = await read();
+          const entry = record.pending.find(item => item.url === url);
+          if (!entry) return;
+          if (id === undefined) {
+            finish(record, entry, "interrupted");
+            await writeQuotaChange(record);
+            return;
+          }
+          entry.id = id;
+          delete entry.url;
+          await storage.set({ [key]: record });
+          await reconcile(record);
+        });
+      }
+      return { ok: true };
     } catch {
       return { ok: false, error: "export_failed" };
     }
-  };
+  }
+  return { exportFile, getQuota };
 }

@@ -27,15 +27,18 @@ function fixture() {
     }
   };
   let sequence = 0;
+  const notifications = [];
+  let getQuota;
   function initialize() {
-    const save = createConversationDownloads({ chrome: env.chrome, getAccess: async () => ({ fullAccess: ["pro", "trial"].includes(env.tier) }), now: () => env.date });
-    return () => save({ filename: "history.md", url: "blob:chrome-extension://polaris/" + ++sequence });
+    const api = createConversationDownloads({ onQuotaChanged: () => notifications.push("changed"), chrome: env.chrome, getAccess: async () => ({ fullAccess: ["pro", "trial"].includes(env.tier) }), now: () => env.date });
+    getQuota = api.getQuota;
+    return () => api.exportFile({ filename: "history.md", url: "blob:chrome-extension://polaris/" + ++sequence });
   }
   function settle(id, state) {
     Object.assign(items.get(id), { state, endTime: env.date.toISOString() });
     listeners.change({ id, state: { current: state } });
   }
-  return { env, initialize, settle, store, items };
+  return { env, initialize, settle, store, items, notifications, quota: () => getQuota() };
 }
 
 test("Free and unavailable profiles share three daily slots across parallel exports", async () => {
@@ -44,7 +47,7 @@ test("Free and unavailable profiles share three daily slots across parallel expo
   env.tier = "unavailable";
   const results = await Promise.all([save(), save(), save(), save()]);
   assert.deepEqual(results.map(r => r.ok), [true, true, true, false]);
-  assert.equal(results[3].error, "export_limit_reached");
+  assert.equal(results[3].error, "export_pending");
   settle(1, "complete"); settle(2, "interrupted"); settle(3, "complete");
   env.rejectNext = true;
   assert.equal((await save()).error, "export_failed");
@@ -85,8 +88,8 @@ test("Pro and active trial export without consuming daily slots", async () => {
 
 test("only extension pages can start an export with a local blob and supported filename", async () => {
   const { env, items } = fixture();
-  const exportFile = createConversationDownloads({ chrome: env.chrome, getAccess: async () => ({ fullAccess: true }) });
-  const handle = createBillingMessageHandler({ chrome: env.chrome, service: {}, exportFile });
+  const conversationDownloads = createConversationDownloads({ chrome: env.chrome, getAccess: async () => ({ fullAccess: true }) });
+  const handle = createBillingMessageHandler({ chrome: env.chrome, service: {}, conversationDownloads });
   const message = { action: "export-file", filename: "test.html", url: "blob:chrome-extension://polaris/123" };
   const page = { id: "polaris", url: "chrome-extension://polaris/sidepanel.html" };
   assert.equal((await handle(message, { ...page, url: "https://example.org" })).ok, false);
@@ -95,4 +98,39 @@ test("only extension pages can start an export with a local blob and supported f
   }
   assert.equal(items.size, 0);
   assert.equal((await handle(message, page)).ok, true);
+});
+
+
+test("quota distinguishes pending from completed, notifies panels and resets at local midnight", async () => {
+  const { initialize, settle, quota, notifications, env } = fixture();
+  const save = initialize();
+  const resetAt = new Date(2026, 11, 2).getTime();
+  await Promise.all([save(), save(), save()]);
+  assert.deepEqual(await quota(), { unlimited: false, completed: 0, pending: 3, remaining: 0, limit: 3, resetAt });
+  assert.equal(notifications.length, 3);
+  for (let i = 1; i <= 3; i++) settle(i, "complete");
+  assert.deepEqual(await quota(), { unlimited: false, completed: 3, pending: 0, remaining: 0, limit: 3, resetAt });
+  assert.equal(notifications.length, 6);
+  assert.equal((await save()).error, "export_limit_reached");
+  env.tier = "trial";
+  assert.equal((await quota()).remaining, null);
+  env.tier = "free";
+  env.date = new Date(resetAt);
+  assert.equal((await quota()).remaining, 3);
+  assert.equal(notifications.length, 6);
+});
+
+
+test("quota stays responsive while a browser Save As dialog is open", async () => {
+  const { initialize, quota, env } = fixture();
+  let cancel, opened;
+  const prompt = new Promise(resolve => { opened = resolve; });
+  env.chrome.downloads.download = () => new Promise((_resolve, reject) => { cancel = reject; opened(); });
+  const save = initialize();
+  const request = save();
+  await prompt;
+  assert.equal((await quota()).pending, 1);
+  cancel(Error("user canceled"));
+  assert.equal((await request).error, "export_failed");
+  assert.equal((await quota()).remaining, 3);
 });

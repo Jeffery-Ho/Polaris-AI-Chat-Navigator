@@ -1937,6 +1937,11 @@ body.billing-open { min-width: 0; }
 .conversation-export-footer .conversation-export-save:hover { background: var(--polaris-accent-hover); border-color: var(--polaris-accent-hover); }
 .conversation-export-dialog > .conversation-export-status:not([hidden]) { margin-bottom: var(--polaris-space-3); }
 
+.conversation-export-save { display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.conversation-export-lock { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.conversation-export-limit h2 { margin: 0 0 var(--polaris-space-2); font-size: 18px; }
+.conversation-export-wait { background: var(--polaris-bg-muted); color: var(--polaris-text); }
+
 /* Pro activation celebration: centered success screen with a one-shot confetti fall. */
 .billing-page[data-screen=success] .billing-body { text-align: center; padding-top: 56px; }
 .billing-success-star { display: block; width: 72px; height: 64px; margin: 0 auto 20px; }

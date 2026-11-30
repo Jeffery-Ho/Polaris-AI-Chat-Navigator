@@ -26,8 +26,14 @@ const billingService = createBillingService({
     void chrome.runtime.sendMessage({ type: "POLARIS_BILLING_UPDATED", view }).catch(() => {});
   }
 });
-const exportFile = createConversationDownloads({ chrome, getAccess: billingService.getAccess });
-const handleBilling = createBillingMessageHandler({ chrome, service: billingService, exportFile });
+const conversationDownloads = createConversationDownloads({
+  chrome,
+  getAccess: billingService.getAccess,
+  onQuotaChanged() {
+    void chrome.runtime.sendMessage({ type: "POLARIS_EXPORT_QUOTA_CHANGED" }).catch(() => {});
+  }
+});
+const handleBilling = createBillingMessageHandler({ chrome, service: billingService, conversationDownloads });
 const SOURCE_WINDOW_STORAGE_KEY = "polaris-source-window-id";
 const SOURCE_TAB_STORAGE_KEY = "polaris-source-tab-id";
 
