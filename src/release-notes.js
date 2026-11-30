@@ -1,5 +1,10 @@
 const RELEASE_NOTES = Object.freeze([
   {
+    version: "1.7.0",
+    en: { title: "Regional lifetime pricing", changes: ["Pro is a one-time purchase of ¥42 on mainland China networks or US$7.99 elsewhere. The price stays the same throughout and after the seven-day trial.", "Pro includes unlimited exports."] },
+    zh: { title: "Pro 地区买断价", changes: ["按当前网络地区购买 Pro，中国大陆 ¥42，其他地区 US$7.99。七天试用期间与到期后同价。", "Pro 导出不限次数。"] }
+  },
+  {
     version: "1.6.0",
     en: { title: "One license, up to 3 browsers", changes: ["Each Pro license activates up to 3 browsers at a time. Each browser profile counts separately, so Dia’s Work and Default count as 2.", "When all 3 are in use, pick one from the list to deactivate and this browser activates right away. Settings list every active browser."] },
     zh: { title: "一份许可，最多 3 个浏览器", changes: ["每份 Pro 许可最多同时激活 3 个浏览器。同一浏览器的每个 Profile 单独计算，例如 Dia 的 Work 和 Default 算 2 个。", "名额用完时，从列表中选一个停用，本浏览器随即激活。设置页会列出所有已激活的浏览器。"] }

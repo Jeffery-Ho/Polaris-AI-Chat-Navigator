@@ -1,3 +1,4 @@
+import { regionalPlan, checkoutQuote } from "../../regional-pricing.js";
 import {randomToken,hash,equal,seal,unseal,verifyWebhook} from './crypto.js';
 import {ApiError,stripe} from './stripe.js';
 const DAY=86400000, PLAN='pro', json=(data,status=200)=>Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
@@ -6,7 +7,6 @@ const one=(env,sql,...args)=>stmt(env,sql,...args).first();
 function configured(env){if(!env.DB||!env.LICENSE_HASH_SECRET||env.LICENSE_HASH_SECRET.length<32||!env.LICENSE_DELIVERY_ENCRYPTION_KEY||env.LICENSE_DELIVERY_ENCRYPTION_KEY.length<32)throw new ApiError(503,'test_environment_not_configured');}
 function text(value,max=256){if(typeof value!=='string'||!value.trim()||value.length>max)throw new ApiError(400,'invalid_request');return value.trim();}
 const installationHash=(env,id)=>hash(env.LICENSE_HASH_SECRET,`installation:${text(id)}`);
-const WEB_AMOUNT=1290;
 // Website purchases have no installation; their intent row uses a per-purchase sentinel hash.
 const webPurchaseHash=(env,id)=>hash(env.LICENSE_HASH_SECRET,`web-purchase:${id}`);
 function webReturnOrigin(req){
@@ -14,17 +14,17 @@ function webReturnOrigin(req){
  const url=new URL(origin),local=url.protocol==='http:'&&['localhost','127.0.0.1'].includes(url.hostname);
  if(url.protocol!=='https:'&&!local)throw new ApiError(403,'origin_not_allowed');return url.origin;
 }
-async function createCheckout(env,{amount,priceId,installationHash,returnBase,channel}){
+async function createCheckout(env,{amount,currency,priceId,installationHash,returnBase,channel}){
  if(!priceId)throw new ApiError(503,'prices_not_configured');
  const price=await stripe(env,`prices/${encodeURIComponent(priceId)}`);
- if(price.active!==true||price.currency!=='usd'||price.unit_amount!==amount||price.type!=='one_time')throw new ApiError(503,'price_configuration_mismatch');
+ if(price.active!==true||price.currency!==currency||price.unit_amount!==amount||price.type!=='one_time')throw new ApiError(503,'price_configuration_mismatch');
  const id=crypto.randomUUID(),claim=randomToken(),hashValue=installationHash??await webPurchaseHash(env,id);
- await stmt(env,'INSERT INTO polaris_billing_purchase_intents(id,installation_hash,claim_hash,claim_expires_at,amount,created_at) VALUES(?,?,?,?,?,?)',id,hashValue,await hash(env.LICENSE_HASH_SECRET,`claim:${claim}`),Date.now()+DAY,amount,Date.now()).run();
+ await stmt(env,'INSERT INTO polaris_billing_purchase_intents(id,installation_hash,claim_hash,claim_expires_at,amount,currency,created_at) VALUES(?,?,?,?,?,?,?)',id,hashValue,await hash(env.LICENSE_HASH_SECRET,`claim:${claim}`),Date.now()+DAY,amount,currency,Date.now()).run();
  const back=(result)=>{const url=new URL('/checkout-return/',returnBase);url.searchParams.set('result',result);if(channel==='web')url.searchParams.set('purchase',id);return url.href};
- const session=await stripe(env,'checkout/sessions',{method:'POST',idempotencyKey:id,body:{mode:'payment','line_items[0][price]':priceId,'line_items[0][quantity]':'1','metadata[purchaseId]':id,'metadata[channel]':channel,success_url:back('success'),cancel_url:back('cancel')}});
+ const session=await stripe(env,'checkout/sessions',{method:'POST',idempotencyKey:id,body:{'adaptive_pricing[enabled]':'false',mode:'payment','line_items[0][price]':priceId,'line_items[0][quantity]':'1','metadata[purchaseId]':id,'metadata[channel]':channel,success_url:back('success'),cancel_url:back('cancel')}});
  if(!session.id?.startsWith('cs_test_')||new URL(session.url).origin!=='https://checkout.stripe.com')throw new ApiError(502,'invalid_test_checkout');
  await stmt(env,'UPDATE polaris_billing_purchase_intents SET session_id=? WHERE id=?',session.id,id).run();
- return {checkoutUrl:session.url,purchaseId:id,claimToken:claim,amount};
+ return {checkoutUrl:session.url,purchaseId:id,claimToken:claim,amount,currency};
 }
 function licenseEmail(env,key){
  const support=env.SUPPORT_EMAIL||env.EMAIL_FROM_ADDRESS;
@@ -97,7 +97,7 @@ async function webhook(env,req){
  else if(event.type==='checkout.session.async_payment_failed'||event.type==='payment_intent.payment_failed')status='failed';
  const actions=[stmt(env,"UPDATE polaris_billing_purchase_intents SET status=CASE WHEN status='revoked' THEN 'revoked' ELSE ? END,payment_intent_id=? WHERE id=?",status,session.payment_intent||null,purchase.id)];
  if(status==='paid'){
-  if(session.amount_total!==purchase.amount||session.currency!=='usd')throw new ApiError(400,'amount_mismatch');
+  if(session.amount_total!==purchase.amount||session.currency!==purchase.currency)throw new ApiError(400,'amount_mismatch');
   const existing=await one(env,'SELECT id FROM polaris_billing_licenses WHERE purchase_id=?',purchase.id);
   if(!existing){
    const email=text(session.customer_details?.email,320).toLowerCase(),key=`POL-${randomToken()}`,id=crypto.randomUUID();
@@ -111,7 +111,7 @@ async function webhook(env,req){
 async function route(req,env){
  const url=new URL(req.url),path=url.pathname;
  if(path==='/health'&&req.method==='GET')return json({ok:true,env:'test',version:'0.1.3'});
- const routes=new Set(['/api/trial/start','/api/plans','/api/checkout/session','/api/checkout/web-session','/api/web-purchases/claim','/api/stripe/webhook','/api/licenses/claim','/api/licenses/redeem','/api/licenses/validate','/api/licenses/recover','/api/licenses/deactivate']);
+ const routes=new Set(['/api/catalog','/api/trial/start','/api/plans','/api/checkout/session','/api/checkout/web-session','/api/web-purchases/claim','/api/stripe/webhook','/api/licenses/claim','/api/licenses/redeem','/api/licenses/validate','/api/licenses/recover','/api/licenses/deactivate']);
  if(!routes.has(path)&&!/^\/api\/purchases\/[^/]+\/status$/.test(path))throw new ApiError(404,'not_found');
  configured(env);
  if(path==='/api/stripe/webhook' &&req.method==='POST')return webhook(env,req);
@@ -119,27 +119,24 @@ async function route(req,env){
  if(path==='/api/trial/start'&&req.method==='POST'){
   const data=await body(req),idHash=await installationHash(env,data.installationId),secret=text(data.installationToken);if(secret.length<32)throw new ApiError(400,'invalid_installation_token');
   await stmt(env,'INSERT INTO polaris_billing_installations(id_hash,secret_hash,trial_ends_at,created_at) VALUES(?,?,?,?) ON CONFLICT(id_hash) DO NOTHING',idHash,await hash(env.LICENSE_HASH_SECRET,`installation-secret:${secret}`),Date.now()+7*DAY,Date.now()).run();
-  const row=await installation(env,data.installationId,secret);return json({trialEndsAt:row.trial_ends_at,offerEndsAt:row.trial_ends_at,serverTime:Date.now()});
+  const row=await installation(env,data.installationId,secret);return json({trialEndsAt:row.trial_ends_at,serverTime:Date.now()});
  }
+ if(path==='/api/catalog'&&req.method==='GET')return json({serverTime:Date.now(),plans:[{...regionalPlan(req),maxActivations:null}]});
  if(path==='/api/plans'&&req.method==='GET'){
   const row=await installation(env,url.searchParams.get('installationId'),req.headers.get('X-Installation-Token'));
-  return json({serverTime:Date.now(),trialEndsAt:row.trial_ends_at,offerEndsAt:row.trial_ends_at,plans:[{id:PLAN,currency:'usd',amount:row.trial_ends_at>Date.now()?1290:1999,originalAmount:1999,billing:'one_time',maxActivations:null}]});
+  return json({serverTime:Date.now(),trialEndsAt:row.trial_ends_at,plans:[{...regionalPlan(req),maxActivations:null}]});
  }
  if(path==='/api/checkout/session'&&req.method==='POST'){
   const data=await body(req);if(data.planId!==PLAN)throw new ApiError(400,'invalid_plan');
   const row=await installation(env,data.installationId,req.headers.get('X-Installation-Token'));
-  const promo=row.trial_ends_at>Date.now(),priceId=promo?env.STRIPE_PRICE_PRO_PROMO:env.STRIPE_PRICE_PRO_DEFAULT;
-  const amount=promo?1290:1999;
-  if(data.expectedAmount!==undefined&&data.expectedAmount!==amount)throw new ApiError(409,'price_changed');
+  const quote=checkoutQuote(req, env,data,ApiError);
   const publicUrl=new URL(env.PUBLIC_APP_URL);if(publicUrl.protocol!=='https:'&&!['localhost','127.0.0.1'].includes(publicUrl.hostname))throw new ApiError(503,'invalid_return_origin');
-  const {checkoutUrl,purchaseId,claimToken}=await createCheckout(env,{amount,priceId,installationHash:row.id_hash,returnBase:publicUrl,channel:'extension'});
-  return json({checkoutUrl,purchaseId,claimToken});
+  const session=await createCheckout(env,{...quote,installationHash:row.id_hash,returnBase:publicUrl,channel:'extension'});
+  return json(session);
  }
  if(path==='/api/checkout/web-session'&&req.method==='POST'){
-  // The website sells the same one-time welcome price without an installation identity.
   const returnBase=webReturnOrigin(req),data=await body(req);if(data.planId!==PLAN)throw new ApiError(400,'invalid_plan');
-  if(data.expectedAmount!==undefined&&data.expectedAmount!==WEB_AMOUNT)throw new ApiError(409,'price_changed');
-  return json(await createCheckout(env,{amount:WEB_AMOUNT,priceId:env.STRIPE_PRICE_PRO_PROMO,installationHash:null,returnBase,channel:'web'}));
+  return json(await createCheckout(env,{...checkoutQuote(req, env,data,ApiError),installationHash:null,returnBase,channel:'web'}));
  }
  if(path==='/api/web-purchases/claim'&&req.method==='POST'){
   const data=await body(req),purchase=await one(env,'SELECT * FROM polaris_billing_purchase_intents WHERE id=?',text(data.purchaseId));

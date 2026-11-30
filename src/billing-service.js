@@ -2,6 +2,9 @@ import { BILLING_API_URL, BILLING_STRIPE_MODE, billingHostPermission } from "./b
 import { SUPPORTED_PLATFORMS } from "./supported-platforms.js";
 
 export const BILLING_STORAGE_KEY = "polaris-billing-v1";
+function isRegionalPrice(price) {
+  return (price?.currency === "usd" && price.amount === 799) || (price?.currency === "cny" && price.amount === 4200);
+}
 const DAY = 86400000;
 const REFRESH_INTERVAL = 600000;
 const platformKeys = new Set(SUPPORTED_PLATFORMS.map(({ key }) => key));
@@ -84,15 +87,13 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
     const trial = available && serverNow < data.trialEndsAt;
     const tier = pro ? "pro" : trial ? "trial" : available ? "free" : "unavailable";
     const platforms = (data?.platforms || []).filter(key => platformKeys.has(key)).slice(0, 2);
-    const quoteExpired = data?.price?.amount < data?.price?.originalAmount && serverNow >= data.offerEndsAt;
     return {
       available, unavailable, tier,
       fullAccess: pro || trial,
       clockOffset: data?.clockOffset || 0,
       trialEndsAt: data?.trialEndsAt || null,
-      offerEndsAt: data?.offerEndsAt || null,
       offlineUntil: pro ? data.offlineUntil : null,
-      price: data?.price && !quoteExpired ? { ...data.price } : null,
+      price: isRegionalPrice(data?.price) ? { ...data.price } : null,
       platforms,
       suggestedPlatforms: (data?.recentPlatforms || []).slice(0, 2),
       needsPlatformChoice: tier === "free" && platforms.length !== 2,
@@ -129,12 +130,11 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
 
   async function loadCatalog() {
     const result = await call(`/api/plans?installationId=${encodeURIComponent(data.installationId)}`);
-    const price = result.plans?.find(plan => plan.id === "pro" && plan.currency === "usd");
-    if (!price || ![1290, 1999].includes(price.amount)) throw new Error("billing_unavailable");
+    const price = result.plans?.find(plan => plan.id === "pro" && plan.billing === "one_time" && isRegionalPrice(plan));
+    if (!price) throw new Error("billing_unavailable");
     if (Number.isFinite(result.serverTime)) data.clockOffset = result.serverTime - now();
     if (Number.isFinite(result.trialEndsAt)) data.trialEndsAt = result.trialEndsAt;
-    if (Number.isFinite(result.offerEndsAt)) data.offerEndsAt = result.offerEndsAt;
-    data.price = { amount: price.amount, originalAmount: price.originalAmount || price.amount, currency: "usd" };
+    data.price = { amount: price.amount, currency: price.currency };
   }
 
   async function refreshInternal() {
@@ -145,12 +145,11 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
         const trial = await call("/api/trial/start", { installationId: data.installationId, installationToken: data.installationToken });
         if (Number.isFinite(trial.serverTime)) data.clockOffset = trial.serverTime - now();
         data.trialEndsAt = trial.trialEndsAt;
-        data.offerEndsAt = trial.offerEndsAt;
       } catch { unavailable = true; }
     }
     // A catalog outage must not discard an explicit revocation response.
     try { await validate(); } catch { unavailable = true; }
-    try { await loadCatalog(); } catch { unavailable = true; }
+    try { await loadCatalog(); } catch { data.price = null; unavailable = true; }
     await save();
     return view();
   }
@@ -203,28 +202,26 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
     getAccess: async () => { await load(); return view(); },
     getView: () => serial(async () => {
       await initialize();
-      const crossedOfferDeadline = data.price?.amount < data.price?.originalAmount
-        && now() + (data.clockOffset || 0) >= data.offerEndsAt
-        && lastRequest + (data.clockOffset || 0) < data.offerEndsAt;
-      if (now() - lastRequest > REFRESH_INTERVAL || crossedOfferDeadline) return refreshInternal();
+      if (now() - lastRequest > REFRESH_INTERVAL) return refreshInternal();
       onChange(view());
       return view();
     }),
     refresh: () => serial(async () => { await initialize(); return refreshInternal(); }),
-    checkout: () => serial(async () => {
+    checkout: (confirmedQuote) => serial(async () => {
       await initialize();
       if (!data.purchase || ["failed", "canceled"].includes(data.purchase.status)) {
-        const quotedAmount = view().price?.amount;
+        const quote = confirmedQuote || view().price;
         await loadCatalog();
         await save();
-        if (quotedAmount !== data.price.amount) throw new Error("price_changed");
+        if (quote?.amount !== data.price.amount || quote?.currency !== data.price.currency) throw new Error("price_changed");
         let purchase;
         try {
-          purchase = await call("/api/checkout/session", { planId: "pro", installationId: data.installationId, expectedAmount: data.price.amount });
+          purchase = await call("/api/checkout/session", { planId: "pro", installationId: data.installationId, expectedCurrency: data.price.currency, expectedAmount: data.price.amount });
         } catch (error) {
           if (error.message === "price_changed") { await loadCatalog(); await save(); }
           throw error;
         }
+        if (purchase.amount !== data.price.amount || purchase.currency !== data.price.currency) throw new Error("price_changed");
         let url;
         try { url = new URL(purchase.checkoutUrl); } catch { throw new Error("invalid_checkout"); }
         const secureStripe = url.origin === "https://checkout.stripe.com" && !url.username && !url.password && !url.hash;

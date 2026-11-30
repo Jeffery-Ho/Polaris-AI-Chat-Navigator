@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {JSDOM} from 'jsdom';
 import {createSidepanelBilling} from '../src/sidepanel-billing.js';
 
-const base={available:true,tier:'trial',fullAccess:true,trialEndsAt:Date.now()+604800000,offerEndsAt:Date.now()+604800000,price:{amount:1290,originalAmount:1999},platforms:[],suggestedPlatforms:[],purchaseStatus:'none',hasPurchase:false};
+const base={available:true,tier:'trial',fullAccess:true,trialEndsAt:Date.now()+604800000,offerEndsAt:Date.now()+604800000,price:{amount:799,currency:'usd'},platforms:[],suggestedPlatforms:[],purchaseStatus:'none',hasPurchase:false};
 const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
 async function fixture({tier='trial',locale='zh',redeemFails=false,statusFails=false,platformsFail=false,viewOverrides={}}={}){
  const dom=new JSDOM('<button id="trigger">Pro</button><div id="settings"></div>',{url:'https://extension.test/sidepanel.html',pretendToBeVisual:true});const w=dom.window; w.scrollTo=()=>{};
@@ -19,7 +19,7 @@ async function fixture({tier='trial',locale='zh',redeemFails=false,statusFails=f
 }
 
 test('upgrade is dismissible and shows authoritative lifetime pricing in both languages',async()=>{
- for(const locale of ['zh','en']){const f=await fixture({locale});try{f.w.document.querySelector('#trigger').focus();f.billing.open();assert.match(f.w.document.querySelector('.billing-page').textContent,/12.90/);assert.match(f.w.document.querySelector('s').textContent,/19.99/);f.click(locale==='zh'?'继续免费使用':'Continue for free');assert.equal(f.w.document.querySelector('dialog'),null);assert.equal(f.w.document.activeElement.id,'trigger')}finally{f.dom.window.close()}}
+ for(const locale of ['zh','en']){const f=await fixture({locale});try{f.w.document.querySelector('#trigger').focus();f.billing.open();assert.match(f.w.document.querySelector('.billing-page').textContent,/7.99/);assert.equal(f.w.document.querySelector('s'),null);f.click(locale==='zh'?'继续免费使用':'Continue for free');assert.equal(f.w.document.querySelector('dialog'),null);assert.equal(f.w.document.activeElement.id,'trigger')}finally{f.dom.window.close()}}
 });
 
 function mountEntry(f) {
@@ -35,11 +35,11 @@ test('the localized settings card opens the existing paywall without starting ch
    assert.equal(entry.querySelector('.settings-pro-status').hidden,tier!=='trial');
    assert.equal(entry.querySelector('img').src,'https://extension.test/icons/pro-entry-star.svg');
    assert.equal(entry.querySelector('img').alt,'');
-   assert.doesNotMatch(entry.textContent,/12\.90|19\.99/);
+   assert.doesNotMatch(entry.textContent,/7\.99|19\.99/);
    assert.equal(action.textContent,locale==='zh'?'了解 Pro':'Explore Pro');
    action.focus();action.click();
    assert.ok(f.w.document.querySelector('.billing-page'));
-   assert.match(f.w.document.querySelector('.billing-price').textContent,/12.90/);
+   assert.match(f.w.document.querySelector('.billing-price').textContent,/7.99/);
    assert.equal(f.requests.some(r=>r.action==='checkout'),false);
    f.w.document.querySelector('.billing-header .window-settings-back').click();
    assert.equal(f.w.document.activeElement,action);
@@ -85,12 +85,13 @@ test('license updates keep the settings card visible and switch between member d
   action.click();
   assert.ok(f.w.document.querySelector('.billing-page'));
   assert.equal(f.w.document.querySelector('.billing-plan-pro .billing-price'),null);
+  assert.match(f.w.document.querySelector('.billing-price-unavailable').textContent,/¥42.*US\$7\.99/);
   assert.equal(f.requests.some(r=>r.action==='checkout'),false);
  }finally{f.dom.window.close()}
 });
 
 test('purchase opens through the background, and confirmed activation is required for success',async()=>{
- const f=await fixture();try{f.billing.open();f.click('以 $12.90 买断');await tick();assert.equal(f.requests.filter(r=>r.action==='checkout').length,1);assert.equal(f.w.document.querySelector('.billing-page').dataset.screen,'upgrade');assert.doesNotMatch(f.w.document.querySelector('.billing-title').textContent,/已激活/);f.click('我已付款，查看进度');await tick();assert.match(f.w.document.querySelector('.billing-title').textContent,/Pro 已激活/)}finally{f.dom.window.close()}
+ const f=await fixture();try{f.billing.open();f.click('以 $7.99 买断');await tick();assert.equal(f.requests.filter(r=>r.action==='checkout').length,1);assert.equal(f.w.document.querySelector('.billing-page').dataset.screen,'upgrade');assert.doesNotMatch(f.w.document.querySelector('.billing-title').textContent,/已激活/);f.click('我已付款，查看进度');await tick();assert.match(f.w.document.querySelector('.billing-title').textContent,/Pro 已激活/)}finally{f.dom.window.close()}
 });
 
 test('redemption errors preserve the license for correction; successful redemption clears it',async()=>{
@@ -116,7 +117,7 @@ test('license settings remain usable immediately after redemption or payment act
     f.w.document.querySelector('input').value='POL-TEST';
     f.w.document.querySelector('form').dispatchEvent(new f.w.Event('submit',{bubbles:true,cancelable:true}));
    }else{
-    f.click('以 $12.90 买断');await tick();f.click('我已付款，查看进度');
+    f.click('以 $7.99 买断');await tick();f.click('我已付款，查看进度');
    }
    await tick();f.click('开始使用');
    assert.equal(f.w.document.querySelector('dialog'),null);
@@ -142,12 +143,17 @@ test('pending and paid orders remain recoverable without pricing; opening never 
  }
 });
 
-test('expired offer uses authoritative full price and trial does not end when dismissed',async()=>{
- const f=await fixture({viewOverrides:{price:{amount:1999,originalAmount:1999}}});
- try{f.billing.open(); assert.equal(f.w.document.querySelector('s'),null); assert.equal(f.w.document.querySelector('.billing-offer'),null);
- f.click('继续免费使用');assert.equal(f.billing.getView().tier,'trial');assert.equal(f.w.document.querySelector('.billing-page'),null);
- assert.equal(f.requests.some(r=>r.action==='checkout'),false);
- }finally{f.dom.window.close()}
+test('automatic mainland quote appears in English without a region selector', async () => {
+ const f = await fixture({locale:'en',viewOverrides:{price:{currency:'cny',amount:4200}}});
+ try {
+  f.billing.open();
+  assert.equal(f.w.document.querySelector('.billing-plan-pro select'), null);
+  assert.match(f.w.document.querySelector('.billing-plan-pro .billing-price').textContent, /¥42/);
+  assert.equal(f.w.document.querySelector('s'), null);
+  f.click('Get lifetime access · ¥42');
+  await tick();
+  assert.deepEqual(f.requests.find(message => message.action === 'checkout').quote, {currency:'cny',amount:4200});
+ } finally { f.dom.window.close(); }
 });
 
 test('background refresh preserves entered license and focus; deactivation stays a separate confirmation',async()=>{
@@ -164,7 +170,7 @@ test('closing card buys once and uses server prices in both languages',async()=>
  for(const locale of ['zh','en']){
   const f=await fixture({locale});
   try{f.billing.open();const card=f.w.document.querySelector('.billing-closing');
-   assert.match(card.textContent,/12\.90/);assert.match(card.querySelector('button').textContent,locale==='zh'?/立即购买/:/Buy now/);
+   assert.match(card.textContent,/7\.99/);assert.match(card.querySelector('button').textContent,locale==='zh'?/立即购买/:/Buy now/);
    card.querySelector('button').click();card.querySelector('button').click();await tick();
    assert.equal(f.requests.filter(r=>r.action==='checkout').length,1);
   }finally{f.dom.window.close()}
