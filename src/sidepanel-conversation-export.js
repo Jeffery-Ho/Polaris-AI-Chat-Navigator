@@ -49,13 +49,10 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
     closePath.setAttribute("d", "m6 6 12 12M18 6 6 18"); closeIcon.append(closePath); close.append(closeIcon);
     close.addEventListener("click", () => closeDialog());
     header.append(title, close);
-    current.append(header, make("p", "conversation-export-description", scope === "complete"
-      ? label("包含整个会话的用户消息与 AI 回复。", "Includes every user message and AI reply in this conversation.")
-      : label("仅包含页面已加载并保留的消息，可能缺少更早的历史。", "Includes only loaded messages retained from the page. Earlier history may be missing.")));
-    if (!hasUnlimitedExports()) {
+    current.append(header);
+    if (scope === "complete") {
       current.append(make("p", "conversation-export-description", label(
-        "免费版每天可导出 3 个文件，按本地时间零点重置。",
-        "Free includes 3 file exports per day, resetting at local midnight."
+        "包含整个会话的用户消息与 AI 回复。", "Includes every user message and AI reply in this conversation."
       )));
     }
     const choices = make("div", "conversation-export-formats");

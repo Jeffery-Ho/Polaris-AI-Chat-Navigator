@@ -78,6 +78,8 @@ test('handoff prompt copies only its displayed text and preserves the selected e
     try {
       s.doc.querySelector('.conversation-copy-button').click(); await settle();
       const dialog = s.doc.querySelector('dialog[open]');
+      const descriptions = [...dialog.querySelectorAll(':scope > .conversation-export-description')].map(node => node.textContent);
+      assert.deepEqual(descriptions, [locale === 'zh' ? '包含整个会话的用户消息与 AI 回复。' : 'Includes every user message and AI reply in this conversation.']);
       const card = dialog.querySelector('.conversation-export-handoff');
       assert.equal(card.previousElementSibling.className, 'conversation-export-formats');
       assert.equal(card.nextElementSibling.className, 'conversation-export-footer');
@@ -103,6 +105,7 @@ test('partial conversation handoff does not claim that the export contains the c
     const s = setup({ locale, onRead: async () => ({ ...sample, scope: 'page' }) });
     try {
       s.doc.querySelector('.conversation-copy-button').click(); await settle();
+      assert.equal(s.doc.querySelector('.conversation-export-dialog > .conversation-export-description'), null);
       const prompt = s.doc.querySelector('.conversation-export-prompt').textContent;
       assert.doesNotMatch(prompt, /完整对话记录|complete conversation/);
       assert.match(prompt, locale === 'zh' ? /可能不包含更早的消息/ : /earlier messages may be missing/);
