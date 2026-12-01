@@ -205,7 +205,56 @@ function mergeMountedOrder(order, incoming, older) {
   return order.flatMap((id) => [...(before.get(id) || []), id, ...(after.get(id) || [])]);
 }
 
-export function createConversationIndex({ platform = "chatgpt", yieldTask = () => new Promise((resolve) => setTimeout(resolve, 0)), imagePlaceholder = "[Image]" } = {}) {
+const DEFAULT_MAX_RICH_RECORDS = 400;
+const COMPACT_TEXT_LIMIT = 400;
+
+function compactBlocks(blocks = []) {
+  const result = [];
+  for (const block of blocks) {
+    if (!block) continue;
+    if (block.type === "heading" || block.type === "image" || block.type === "attachment" || block.type === "rule") {
+      result.push(block);
+      continue;
+    }
+    if (block.type === "table") {
+      result.push({ type: "table", headers: block.headers, rows: block.rows.slice(0, 8) });
+      continue;
+    }
+    if (block.type === "list") {
+      result.push({
+        type: "list",
+        ordered: block.ordered,
+        items: (block.items || []).map((item) => ({
+          inline: item.inline,
+          children: [],
+          ...(typeof item.checked === "boolean" ? { checked: item.checked } : {})
+        }))
+      });
+      continue;
+    }
+    if (block.type === "paragraph" && block.children?.[0]?.type === "strong") {
+      result.push(block);
+      continue;
+    }
+    const text = blockText(block, "").trim();
+    if (!text) continue;
+    const truncated = text.length > COMPACT_TEXT_LIMIT ? `${text.slice(0, COMPACT_TEXT_LIMIT)}…` : text;
+    result.push({ type: "paragraph", children: [{ type: "text", value: truncated }] });
+  }
+  return result;
+}
+
+function compactRecord(record) {
+  if (!record || record.compacted) return record;
+  return {
+    ...record,
+    markdown: "",
+    blocks: compactBlocks(record.blocks),
+    compacted: true
+  };
+}
+
+export function createConversationIndex({ platform = "chatgpt", yieldTask = () => new Promise((resolve) => setTimeout(resolve, 0)), imagePlaceholder = "[Image]", maxRichRecords = DEFAULT_MAX_RICH_RECORDS } = {}) {
   let records = new Map();
   let order = [];
   let title = "";
@@ -213,6 +262,7 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
   let phase = "loading";
   let coverage = "loaded";
   let error = "";
+  const outlineFragmentCache = new WeakMap();
   const listeners = new Set();
   const notify = () => { revision++; listeners.forEach((listener) => listener(status())); };
   const status = () => ({ phase, coverage, title, count: records.size, total: phase === "complete" && coverage === "complete" ? records.size : null, revision, error });
@@ -253,9 +303,95 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       || nextOrder.some((id, index) => id !== order[index]) || [...normalized].some(([id, record]) => records.get(id) !== record);
     if (replace) { records = new Map(); }
     for (const [id, record] of normalized) records.set(id, record);
+    if (Number.isSafeInteger(maxRichRecords) && maxRichRecords > 0 && nextOrder.length > maxRichRecords) {
+      const cutoff = nextOrder.length - maxRichRecords;
+      for (let i = 0; i < cutoff; i++) {
+        const id = nextOrder[i];
+        const existing = records.get(id);
+        if (existing && !existing.compacted) records.set(id, compactRecord(existing));
+      }
+    }
     order = nextOrder; phase = nextPhase; coverage = nextCoverage; error = "";
     if (changed) notify();
     return status();
+  }
+
+  function outlineFragmentFor(record, { configKey, levels, strong, listTitles, ordered }) {
+    let byConfig = outlineFragmentCache.get(record);
+    if (!byConfig) {
+      byConfig = new Map();
+      outlineFragmentCache.set(record, byConfig);
+    }
+    const cached = byConfig.get(configKey);
+    if (cached) return cached;
+    const rootKey = `index:${record.id}`;
+    if (record.role === "user") {
+      const title = userMessageTitle(record, imagePlaceholder);
+      const images = []; visitConversationImages(record.blocks, (image) => images.push(image));
+      const attachments = []; visitAttachments(record.blocks, (attachment) => attachments.push(attachment));
+      const contents = [];
+      const extraTargets = [];
+      if (images.length || attachments.length) {
+        for (const block of record.blocks) contents.push({ type: "block", text: blockText(block, imagePlaceholder), ast: block });
+        for (const image of images) extraTargets.push([`index:${image.imageKey}`, { messageId: record.id, role: record.role,
+          text: record.text, anchorText: record.anchorText, title: image.alt || imagePlaceholder, blockType: "image", imageKey: image.imageKey,
+          imageOrdinal: Number(image.imageKey.split(":").at(-1)) }]);
+        for (const attachment of attachments) extraTargets.push([`index:${attachment.attachmentKey}`, { messageId: record.id, role: record.role,
+          text: record.text, anchorText: record.anchorText, title: attachment.name, blockType: "attachment", attachmentKey: attachment.attachmentKey,
+          attachmentOrdinal: Number(attachment.attachmentKey.split(":").at(-1)) }]);
+      } else contents.push({ type: "block", text: record.text, ast: { type: "paragraph", children: [{ type: "text", value: record.text }] } });
+      const imageUrls = [...new Set(images.map((image) => image.src).filter((src) => /^(?:https:\/\/|blob:https:\/\/|data:image\/(?:png|apng|jpe?g|gif|webp|avif|bmp|x-icon)(?:;|,))/i.test(src)))];
+      const item = { key: rootKey, markerKey: rootKey, groupKey: rootKey, type: "user", title: title || "[Attachment]", preview: title, isExpanded: true,
+        imageUrls, thumbnailSrc: imageUrls[0] || "", imageCount: images.length, attachments,
+        isImageOnly: images.length > 0 && !attachments.length && !record.blocks.map((block) => blockText(block, "", true)).join("").trim() };
+      const fragment = { role: "user", title, contents, extraTargets, item };
+      byConfig.set(configKey, fragment);
+      return fragment;
+    }
+    const anchorOrdinals = new Map();
+    const blockEntries = [];
+    record.blocks.forEach((block, ordinal) => {
+      const text = blockText(block, imagePlaceholder);
+      const candidates = [];
+      if (block.type === "heading" && levels.includes(block.level)) candidates.push({ title: text, level: block.level });
+      if (strong && block.type === "paragraph" && block.children?.[0]?.type === "strong") candidates.push({ title: inlineText(block.children[0].children), level: 2 });
+      if (block.type === "table") candidates.push({ title: block.headers.map((cell) => inlineText(cell, imagePlaceholder)).join(" | ").slice(0, 160), level: 3 });
+      visitAttachments([block], (attachment) => candidates.push({ title: attachment.name, level: 3, attachment }));
+      if (block.type === "list") for (const item of block.items || []) {
+        if ((item.children || []).some((child) => ["list", "table", "codeBlock", "quote"].includes(child.type))) continue;
+        const bold = item.inline?.[0];
+        if (bold?.type === "strong") {
+          const title = inlineText(bold.children).replace(/\s+/g, " ").trim();
+          if (strong && title && title.length <= 80) candidates.push({ title, level: 2 });
+          continue;
+        }
+        if (!(block.ordered ? ordered : listTitles)) continue;
+        const value = inlineText(item.inline).replace(/\s+/g, " ").trim();
+        if (!value || value.length > 180) continue;
+        const separated = value.match(/^([^:：]{2,80})[:：]\s*\S/);
+        const title = separated ? separated[1].trim() : value.length <= 48 && !/[。！？.!?；;，,]\s*\S/.test(value) ? value : "";
+        if (title) candidates.push({ title, level: 3 });
+      }
+      visitConversationImages([block], (image) => candidates.push({ title: image.alt || imagePlaceholder, level: 3, image }));
+      const resolvedCandidates = candidates.map((candidate, index) => {
+        const key = candidate.image ? `index:${candidate.image.imageKey}` : candidate.attachment ? `index:${candidate.attachment.attachmentKey}` : `${rootKey}:${ordinal}:${index}`;
+        const blockType = candidate.image ? "image" : candidate.attachment ? "attachment" : block.type;
+        const occurrence = JSON.stringify([blockType, normalizeAnchorText(candidate.title)]);
+        const anchorOrdinal = anchorOrdinals.get(occurrence) || 0;
+        anchorOrdinals.set(occurrence, anchorOrdinal + 1);
+        const target = { messageId: record.id, role: record.role, text: record.text, anchorText: record.anchorText, title: candidate.title,
+          blockType, blockOrdinal: ordinal, ordinal: anchorOrdinal, imageKey: candidate.image?.imageKey,
+          ...(candidate.image ? { imageOrdinal: Number(candidate.image.imageKey.split(":").at(-1)) } : {}),
+          attachmentKey: candidate.attachment?.attachmentKey,
+          ...(candidate.attachment ? { attachmentOrdinal: Number(candidate.attachment.attachmentKey.split(":").at(-1)) } : {}),
+          tableCells: block.type === "table" ? block.headers.map((cell) => inlineText(cell, "")) : undefined };
+        return { key, candidate, target, isHeading: !candidate.image && !candidate.attachment && block.type === "heading" };
+      });
+      blockEntries.push({ block, text, candidates: resolvedCandidates });
+    });
+    const fragment = { role: "assistant", hasContent: Boolean(record.text.trim() || record.blocks.length), blockEntries };
+    byConfig.set(configKey, fragment);
+    return fragment;
   }
 
   function getOutline(config = {}) {
@@ -269,19 +405,22 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
     const strong = config.enabledStrongByPlatform?.[platform] !== false;
     const listTitles = config.enabledUnorderedListByPlatform?.[platform] !== false;
     const ordered = Boolean(config.enabledOrderedListByPlatform?.[platform]);
+    const options = { configKey: JSON.stringify([levels, strong, listTitles, ordered]), levels, strong, listTitles, ordered };
     // Explicit source relationships may refer to a user outside the incoming
     // mounted window, so roots are addressable before processing answer blocks.
     for (const id of order) {
       const record = records.get(id);
       if (record.role !== "user") continue;
       const rootKey = `index:${id}`;
+      const fragment = outlineFragmentFor(record, options);
       chapterByKey.set(rootKey, { markerKey: rootKey, sourceKey: rootKey, parentKey: "",
-        title: userMessageTitle(record, imagePlaceholder), synthetic: true, contents: [] });
+        title: fragment.title, synthetic: true, contents: [] });
     }
     for (const id of order) {
       const record = records.get(id);
       const rootKey = `index:${id}`;
-      const rootTitle = record.role === "user" ? chapterByKey.get(rootKey).title : "";
+      const fragment = outlineFragmentFor(record, options);
+      const rootTitle = record.role === "user" ? fragment.title : "";
       const ownerKey = typeof record.replyTo === "string" ? record.replyTo ? `index:${record.replyTo}` : "" : userKey;
       const parent = chapterByKey.get(ownerKey);
       const groupKey = parent ? ownerKey : "";
@@ -291,27 +430,13 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       if (record.role === "user") {
         userKey = rootKey; root.parentKey = "";
         root.synthetic = true;
-        const images = []; visitConversationImages(record.blocks, (image) => images.push(image));
-        const attachments = []; visitAttachments(record.blocks, (attachment) => attachments.push(attachment));
-        const contents = [];
-        if (images.length || attachments.length) {
-          for (const block of record.blocks) contents.push({ type: "block", text: blockText(block, imagePlaceholder), ast: block });
-          for (const image of images) targets.set(`index:${image.imageKey}`, { messageId: id, role: record.role,
-            text: record.text, anchorText: record.anchorText, title: image.alt || imagePlaceholder, blockType: "image", imageKey: image.imageKey,
-            imageOrdinal: Number(image.imageKey.split(":").at(-1)) });
-          for (const attachment of attachments) targets.set(`index:${attachment.attachmentKey}`, { messageId: id, role: record.role,
-            text: record.text, anchorText: record.anchorText, title: attachment.name, blockType: "attachment", attachmentKey: attachment.attachmentKey,
-            attachmentOrdinal: Number(attachment.attachmentKey.split(":").at(-1)) });
-        } else contents.push({ type: "block", text: record.text, ast: { type: "paragraph", children: [{ type: "text", value: record.text }] } });
-        root.contents.unshift(...contents);
-        const imageUrls = [...new Set(images.map((image) => image.src).filter((src) => /^(?:https:\/\/|blob:https:\/\/|data:image\/(?:png|apng|jpe?g|gif|webp|avif|bmp|x-icon)(?:;|,))/i.test(src)))];
-        items.push({ key: rootKey, markerKey: rootKey, groupKey: rootKey, type: "user", title: rootTitle || "[Attachment]", preview: rootTitle, isExpanded: true,
-          imageUrls, thumbnailSrc: imageUrls[0] || "", imageCount: images.length, attachments,
-          isImageOnly: images.length > 0 && !attachments.length && !record.blocks.map((block) => blockText(block, "", true)).join("").trim() });
+        for (const [targetKey, targetValue] of fragment.extraTargets) targets.set(targetKey, targetValue);
+        root.contents.unshift(...fragment.contents);
+        items.push({ ...fragment.item });
         chapters.push(root);
         continue;
       }
-      if (record.text.trim() || record.blocks.length) replyGroups.add(groupKey);
+      if (fragment.hasContent) replyGroups.add(groupKey);
       // Like DOM chapters, an answer belongs to its user's chapter, so preamble
       // and code-only answers need no untitled "Full text" wrapper. Only an
       // answer without a user message keeps its own synthetic root.
@@ -319,54 +444,21 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       const base = parent || root;
       let current = base;
       const stack = [];
-      const anchorOrdinals = new Map();
-      record.blocks.forEach((block, ordinal) => {
-        const text = blockText(block, imagePlaceholder);
-        const candidates = [];
+      for (const entry of fragment.blockEntries) {
         let representedByTitle = false;
-        if (block.type === "heading" && levels.includes(block.level)) candidates.push({ title: text, level: block.level });
-        if (strong && block.type === "paragraph" && block.children?.[0]?.type === "strong") candidates.push({ title: inlineText(block.children[0].children), level: 2 });
-        if (block.type === "table") candidates.push({ title: block.headers.map((cell) => inlineText(cell, imagePlaceholder)).join(" | ").slice(0, 160), level: 3 });
-        visitAttachments([block], (attachment) => candidates.push({ title: attachment.name, level: 3, attachment }));
-        if (block.type === "list") for (const item of block.items || []) {
-          if ((item.children || []).some((child) => ["list", "table", "codeBlock", "quote"].includes(child.type))) continue;
-          const bold = item.inline?.[0];
-          if (bold?.type === "strong") {
-            const title = inlineText(bold.children).replace(/\s+/g, " ").trim();
-            if (strong && title && title.length <= 80) candidates.push({ title, level: 2 });
-            continue;
-          }
-          if (!(block.ordered ? ordered : listTitles)) continue;
-          const value = inlineText(item.inline).replace(/\s+/g, " ").trim();
-          if (!value || value.length > 180) continue;
-          const separated = value.match(/^([^:：]{2,80})[:：]\s*\S/);
-          const title = separated ? separated[1].trim() : value.length <= 48 && !/[。！？.!?；;，,]\s*\S/.test(value) ? value : "";
-          if (title) candidates.push({ title, level: 3 });
-        }
-        visitConversationImages([block], (image) => candidates.push({ title: image.alt || imagePlaceholder, level: 3, image }));
-        candidates.forEach((candidate, index) => {
-          const key = candidate.image ? `index:${candidate.image.imageKey}` : candidate.attachment ? `index:${candidate.attachment.attachmentKey}` : `${rootKey}:${ordinal}:${index}`;
-          const blockType = candidate.image ? "image" : candidate.attachment ? "attachment" : block.type;
-          const occurrence = JSON.stringify([blockType, normalizeAnchorText(candidate.title)]);
-          const anchorOrdinal = anchorOrdinals.get(occurrence) || 0;
-          anchorOrdinals.set(occurrence, anchorOrdinal + 1);
-          targets.set(key, { messageId: id, role: record.role, text: record.text, anchorText: record.anchorText, title: candidate.title,
-            blockType, blockOrdinal: ordinal, ordinal: anchorOrdinal, imageKey: candidate.image?.imageKey,
-            ...(candidate.image ? { imageOrdinal: Number(candidate.image.imageKey.split(":").at(-1)) } : {}),
-            attachmentKey: candidate.attachment?.attachmentKey,
-            ...(candidate.attachment ? { attachmentOrdinal: Number(candidate.attachment.attachmentKey.split(":").at(-1)) } : {}),
-            tableCells: block.type === "table" ? block.headers.map((cell) => inlineText(cell, "")) : undefined });
+        for (const { key, candidate, target, isHeading } of entry.candidates) {
+          targets.set(key, target);
           items.push({ key, markerKey: key, groupKey, type: "ai", ...candidate, preview: candidate.title });
-          if (candidate.image || candidate.attachment || block.type !== "heading") return;
+          if (!isHeading) continue;
           while (stack.length && stack.at(-1).level >= candidate.level) stack.pop();
           const parentNode = stack.at(-1)?.node || base;
           const node = { markerKey: key, sourceKey: key, parentKey: parentNode.markerKey, title: candidate.title, contents: [] };
           parentNode.contents.push({ type: "child", key });
           chapters.push(node); stack.push({ level: candidate.level, node }); current = node;
           representedByTitle = true;
-        });
-        if (!representedByTitle) current.contents.push({ type: "block", text, ast: block });
-      });
+        }
+        if (!representedByTitle) current.contents.push({ type: "block", text: entry.text, ast: entry.block });
+      }
     }
     const recognizedGroups = new Set(items.filter((item) => item.type === "ai").map((item) => item.groupKey));
     const recognitionHintGroups = [...replyGroups].filter((key) => !recognizedGroups.has(key));

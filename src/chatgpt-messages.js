@@ -8,7 +8,8 @@ export const CHATGPT_LEGACY_USER_SELECTOR = '[data-message-author-role="user"], 
 export const CHATGPT_USER_TURN_SELECTOR = '[data-testid^="conversation-turn-"]';
 // Shared chats render the whole turn, including attachments and generated
 // images, under a data-turn marker without a legacy author wrapper.
-export const CHATGPT_ASSISTANT_TURN_SELECTOR = '[data-testid^="conversation-turn-"][data-turn="assistant"]';
+// Newer ChatGPT replies expose the response body separately from its controls.
+export const CHATGPT_ASSISTANT_TURN_SELECTOR = '[data-testid^="conversation-turn-"][data-turn="assistant"], [data-chatgpt-assistant-response] [data-response-body]';
 export const CHATGPT_USER_SELECTOR = `${CHATGPT_LEGACY_USER_SELECTOR}, ${CHATGPT_USER_TURN_SELECTOR}, [class~="group/user-message"]`;
 export const CHATGPT_PROSE_SELECTOR = ".markdown, .prose";
 

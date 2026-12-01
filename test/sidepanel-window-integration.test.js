@@ -1594,3 +1594,39 @@ test("automatic backfill can be turned on or off later from long conversation se
     assert.equal(toggle.querySelector("input").checked, true);
   } finally { s.dom.window.close(); }
 });
+
+test("indexed maker rows distinguish mounted vs retained-only availability and expose render containment toggle", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        config: { historyMode: "loaded", backfillConsent: "declined", renderContainment: false },
+        conversationIndex: { source: "dom", generation: "g1", phase: "complete", count: 2, revision: 1 },
+        markerItems: [
+          { key: "index:u1", markerKey: "index:u1", groupKey: "index:u1", type: "user", title: "Old Q", preview: "Old Q", isExpanded: true, retainedOnly: true },
+          { key: "index:a1:0:0", markerKey: "index:a1:0:0", groupKey: "index:u1", type: "ai", title: "Old Heading", preview: "Old Heading", level: 2, retainedOnly: true },
+          { key: "index:a2:0:0", markerKey: "index:a2:0:0", groupKey: "index:u1", type: "ai", title: "Live Heading", preview: "Live Heading", level: 2 }
+        ]
+      }
+    });
+    const retainedRow = doc.querySelector('[data-marker-render-key="index:a1:0:0"]');
+    const mountedRow = doc.querySelector('[data-marker-render-key="index:a2:0:0"]');
+    assert.equal(retainedRow.dataset.availability, "retained");
+    assert.ok(retainedRow.classList.contains("is-retained-only"));
+    assert.ok(retainedRow.querySelector(".maker-retained-dot"));
+    assert.equal(mountedRow.dataset.availability, "mounted");
+    assert.equal(mountedRow.classList.contains("is-retained-only"), false);
+
+    doc.querySelector(".window-settings-button").click();
+    doc.querySelector('[data-settings-destination="preferences"]').click();
+    const containmentToggle = doc.querySelector("[data-render-containment-toggle]");
+    assert.equal(containmentToggle.hidden, false);
+    assert.equal(containmentToggle.querySelector("input").checked, false);
+    containmentToggle.querySelector("input").click();
+    assert.equal(s.commands.findLast(message => message.command === "update-config").patch.renderContainment, true);
+  } finally { s.dom.window.close(); }
+});

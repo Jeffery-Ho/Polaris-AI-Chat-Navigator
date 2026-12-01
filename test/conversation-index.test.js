@@ -90,3 +90,40 @@ test("recognition hints appear after body text and disappear when a heading is r
   assert.deepEqual(index.getOutline().recognitionHintGroups, []);
   assert.deepEqual(index.getOutline({ enabledLevelsByPlatform: { chatgpt: [] } }).recognitionHintGroups, ['index:u']);
 });
+
+test("incremental outline caching and soft rich-record compaction preserve headings, search and chapters", async () => {
+  const index = createConversationIndex({ platform: "chatgpt", maxRichRecords: 2 });
+  try {
+    const longParagraph = "a".repeat(600);
+    await index.upsertMessages([
+      { id: "m1", role: "user", blocks: [{ type: "paragraph", children: [{ type: "text", value: "Question 1" }] }] },
+      {
+        id: "m2", role: "assistant",
+        blocks: [
+          { type: "heading", level: 2, children: [{ type: "text", value: "Early Section" }] },
+          { type: "paragraph", children: [{ type: "text", value: `unique-early-token ${longParagraph}` }] }
+        ]
+      }
+    ]);
+    const firstOutline = index.getOutline();
+    assert.equal(firstOutline.items.some((item) => item.title === "Early Section"), true);
+
+    await index.upsertMessages([
+      { id: "m3", role: "user", blocks: [{ type: "paragraph", children: [{ type: "text", value: "Question 2" }] }] },
+      {
+        id: "m4", role: "assistant",
+        blocks: [{ type: "heading", level: 2, children: [{ type: "text", value: "Latest Section" }] }]
+      }
+    ]);
+    const nextOutline = index.getOutline();
+    assert.equal(nextOutline.items.some((item) => item.title === "Early Section"), true);
+    assert.equal(nextOutline.items.some((item) => item.title === "Latest Section"), true);
+    assert.equal((await index.search("unique-early-token")).total, 1);
+
+    const earlyChapter = index.messageChapter("m2");
+    assert.equal(earlyChapter.contents[0].text, "Early Section");
+    assert.ok(earlyChapter.contents[1].text.length < longParagraph.length, "compacted oldest rich AST paragraph");
+  } finally {
+    index.dispose();
+  }
+});
