@@ -10,6 +10,8 @@ const BACKFILL_MAX_STEPS = 600;
 const SETTLE_MS = 150;
 // Longest wait for a virtualized list to render rows already in view.
 const MOUNT_WAIT_MS = 2000;
+// Bound lazy-image waits during backfill so image-heavy chats stay responsive.
+const MEDIA_WAIT_MS = 600;
 // Quiet samples at either end before treating that boundary as settled for
 // this run. A quiet page is never evidence of complete history.
 const BOUNDARY_QUIET_STEPS = 8;
@@ -26,7 +28,7 @@ const FILE_NODE_SELECTOR = `${FILE_CARD_SELECTOR}, [data-file-name], [data-filen
 
 // Platform readers own message identity and history evidence. This controller
 // retains the messages they have actually read, independently of mounted rows.
-export function createDOMIndexController({ window: win, platform, readMessages, onChange = () => {}, imagePlaceholder,
+export function createDOMIndexController({ window: win, platform, readMessages, onChange = () => {}, onBusyChange = () => {}, imagePlaceholder,
   backfillLabels = DEFAULT_BACKFILL_LABELS, createMask = createBackfillMask, canBackfill = () => true }) {
   let index = null;
   let backfillWanted = false;
@@ -53,6 +55,8 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
   const versions = new Map();
   const seen = new Set();
   const mounts = new Map();
+  let mountedSignature = "";
+  let busyCount = 0;
   // Where each message last sat in its scroller's content, for requested jumps.
   const positions = new Map();
   const document = win.document;
@@ -64,6 +68,12 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
   };
   const title = () => source.title || document.title.replace(/\s*[-–—|]\s*[^-–—|]+$/, "").trim();
   const notify = () => { if (!disposed) onChange(); };
+  const setBusy = (delta) => {
+    const wasBusy = busyCount > 0;
+    busyCount = Math.max(0, busyCount + delta);
+    const isBusy = busyCount > 0;
+    if (!disposed && wasBusy !== isBusy) onBusyChange(isBusy);
+  };
 
   function clear() {
     operation?.cancel("source-changed"); operation = null;
@@ -73,7 +83,7 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
     ingestion.abort(); ingestion = new AbortController();
     index?.dispose(); index = null;
     queue = Promise.resolve(); signature = ""; route = ""; generation = "";
-    source = { messages: [] }; seen.clear(); mounts.clear(); positions.clear();
+    source = { messages: [] }; seen.clear(); mounts.clear(); mountedSignature = ""; positions.clear();
     cachedOutline = null; cachedOutlineKey = "";
     readingProgress = null;
   }
@@ -100,6 +110,10 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
       positions.set(message.id, { top, attribute, turnKey: turn && turn.getAttribute(attribute),
         offset: turn ? rect.top - turn.getBoundingClientRect().top : 0 });
     }
+    const nextMountedSignature = [...mounts.keys()].join("\0");
+    const changed = nextMountedSignature !== mountedSignature;
+    mountedSignature = nextMountedSignature;
+    return changed;
   }
 
   // Management and utility pages never host a conversation and must not prompt
@@ -131,7 +145,7 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
       if (!isConversation(value)) { if (index) { clear(); notify(); } return Promise.resolve(); }
       start(value);
     }
-    mounted(value);
+    const mountsChanged = mounted(value);
     const messages = value.messages.map(({ id, role, blocks, markdown, replyTo, version }) => ({ id, role, blocks,
       ...(Number.isInteger(version) ? { version } : {}),
       ...(typeof markdown === "string" ? { markdown } : {}),
@@ -146,7 +160,10 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
       ? "complete" : "loaded";
     const nextSignature = JSON.stringify([messages.map(({ blocks, ...message }) =>
       Number.isInteger(message.version) ? message : { ...message, blocks }), coverage, replace, value.title || ""]);
-    if (signature === nextSignature) return queue;
+    if (signature === nextSignature) {
+      if (mountsChanged && retainLoaded) notify();
+      return queue;
+    }
     signature = nextSignature;
     const current = index; const session = generation; const signal = ingestion.signal;
     queue = queue.catch(() => {}).then(async () => {
@@ -401,7 +418,7 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
         iconUrl: backfillLabels.iconUrl, stopLabel: backfillLabels.stop, onStop: userCancel }) : null;
     } catch { mask = null; }
     for (const name of CANCEL_EVENTS) win.addEventListener(name, userCancel, { capture: true, passive: true });
-    operation = run; backfillState = { phase: "running", steps: 0 }; notify();
+    operation = run; setBusy(1); backfillState = { phase: "running", steps: 0 }; notify();
     const done = (async () => {
       let phase = "done";
       try {
@@ -414,7 +431,7 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
           scroll(boundary + overlap);
           await pause();
         }
-        let idle = 0; let lastState = ""; let mountWait = 0; let active = 0;
+        let idle = 0; let lastState = ""; let mountWait = 0; let mediaWait = 0; let active = 0;
         // An image that never gets its source must not hold every step at the same place.
         let mediaSettledAt = null;
         const visited = new Set();
@@ -438,11 +455,12 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
             progressCount = count; progressStep = steps; active = 0;
           }
           backfillState = { phase: "running", steps }; mask?.update(label()); notify();
-          // Let rows and lazy images already in view render before moving on, within a bound.
+          // Let rows and lazy images already in view render before moving on, within separate bounds.
+          if (value.historyLoading && mountWait < MOUNT_WAIT_MS) { mountWait += SETTLE_MS; await pause(); continue; }
           const waitMedia = value.pendingMedia && mediaSettledAt !== (scroller?.scrollTop || 0);
-          if ((value.historyLoading || waitMedia) && mountWait < MOUNT_WAIT_MS) { mountWait += SETTLE_MS; await pause(); continue; }
+          if (waitMedia && mediaWait < MEDIA_WAIT_MS) { mediaWait += SETTLE_MS; await pause(); continue; }
           if (waitMedia) mediaSettledAt = scroller?.scrollTop || 0;
-          mountWait = 0;
+          mountWait = 0; mediaWait = 0;
           const state = JSON.stringify([value.messages.map((message) => message.id), scroller?.scrollTop || 0, scroller?.scrollHeight || 0]);
           const cycle = state !== lastState && visited.has(state);
           idle = state === lastState ? idle + 1 : 0; lastState = state;
@@ -492,6 +510,7 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
           operation = null;
           if (sameSource()) { backfillState = phase ? { phase, steps } : null; notify(); }
         }
+        setBusy(-1);
       }
       return backfillState;
     })();
@@ -523,6 +542,7 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
     const session = generation;
     let stopped = false;
     const stop = () => { stopped = true; };
+    setBusy(1);
     try {
       const extent = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
       const style = win.getComputedStyle(scroller);
@@ -589,6 +609,7 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
       return { ...location, stage: "not-remounted" };
     } finally {
       for (const name of CANCEL_EVENTS) win.removeEventListener(name, stop, true);
+      setBusy(-1);
     }
   }
 
@@ -609,6 +630,8 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
     },
     backfill,
     enabled: () => Boolean(index),
+    retaining: () => Boolean(index && retainLoaded),
+    isMounted: (messageId) => mounts.has(messageId),
     awaitingConversation: () => wanted && !index && !isManagementRoute(),
     title,
     snapshot: () => index ? { ...index.status(), ...(readingProgress ? { phase: "loading", progress: readingProgress } : {}),

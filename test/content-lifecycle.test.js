@@ -127,6 +127,43 @@ test("a filtered reply keeps its recognition hint when the index has no Maker ro
   } finally { s.invalidate(); s.win.close(); }
 });
 
+test("ChatGPT project replies in the new response body appear under their prompt and in exports", async () => {
+  const html = `<main>
+    <div class="group/user-message"><p>Review the new homepage</p></div>
+    <div data-chatgpt-assistant-response data-chatgpt-search-message-ids="response-1">
+      <div data-response-body><div data-dil-source-message-id="response-1">
+        <div data-dil-response data-dil-message-id="response-1">
+          <h2 data-d-component="heading">Homepage audit</h2><p>The canonical URL is correct.</p>
+        </div>
+      </div></div>
+      <div>Assistant controls outside the response body</div>
+    </div>
+  </main>`;
+  const s = await bootPackagedContent({ savedConfig: { historyMode: "loaded" },
+    pageUrl: "https://chatgpt.com/g/g-p-project/c/response-body", html });
+  try {
+    s.win.structuredClone = structuredClone;
+    await s.inject();
+    await new Promise(resolve => setTimeout(resolve, 160));
+    const snapshot = s.messages.findLast(message => message.type === "POLARIS_CONTENT_STATE")?.snapshot;
+    assert.deepEqual(Array.from(snapshot.markerItems, ({ type, title }) => [type, title]),
+      [["user", "Review the new homepage"], ["ai", "Homepage audit"]]);
+    const [prompt, reply] = snapshot.allMarkerItems;
+    assert.equal(reply.groupKey, prompt.groupKey);
+    const command = (values) => new Promise(resolve => {
+      for (const listener of s.runtime.listeners) listener({ type: "POLARIS_WINDOW_COMMAND",
+        expectResult: true, ...values }, {}, resolve);
+    });
+    const chapter = await command({ command: "get-index-chapter", markerKey: reply.markerKey, format: "text" });
+    assert.match(chapter.text, /The canonical URL is correct\./);
+    assert.equal((await command({ command: "search-conversation", query: "canonical URL" })).total, 1);
+    const exported = await command({ command: "get-conversation-export" });
+    assert.deepEqual(Array.from(exported.messages, message => message.role), ["user", "assistant"]);
+    assert.match(exported.messages[1].text, /The canonical URL is correct\./);
+    assert.doesNotMatch(exported.messages[1].text, /Assistant controls/);
+  } finally { s.invalidate(); s.win.close(); }
+});
+
 test("packaged long mode publishes readable batches without scrolling the website", async () => {
   const html = `<html><body><main>${Array.from({ length: 7 }, (_, i) =>
     `<article data-message-author-role="user" data-message-id="m${i}"><p>Loaded message ${i}</p></article>`).join("")}</main></body></html>`;

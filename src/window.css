@@ -578,6 +578,26 @@ button { color: inherit; }
   color: var(--polaris-accent);
 }
 
+.maker-card.is-retained-only {
+  border-style: dashed;
+  border-color: var(--polaris-border);
+}
+
+.maker-card.is-retained-only .maker-title {
+  color: var(--polaris-text-secondary);
+}
+
+.maker-retained-dot {
+  flex: 0 0 6px;
+  width: 6px;
+  height: 6px;
+  margin-left: auto;
+  border-radius: 999px;
+  border: 1.5px solid var(--polaris-text-tertiary);
+  background: transparent;
+  opacity: 0.75;
+}
+
 .maker-card-ai:hover,
 .maker-card-user:hover {
   background: var(--polaris-bg-muted);

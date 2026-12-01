@@ -8,6 +8,16 @@
 - If the candidate version already meets that requirement, keep it. Otherwise advance at least patch for a small fix (for example, published `1.6.10` → candidate `1.6.11`). Incrementing only the build in `version_name` does not qualify as a store update.
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 
+## 476
+- Date: 2026-12-01
+- Version: 1.8.4
+- Summary: Recognize the new ChatGPT assistant response body in Makers, Outline, search, and export.
+
+## 475
+- Date: 2026-12-01
+- Version: 1.8.3
+- Summary: Improve long conversation performance and availability visibility with mounted/retained Maker status indicators, incremental outline caching with soft rich-record compaction, tighter backfill image waits, and optional off-screen CSS rendering containment.
+
 ## 474
 - Date: 2026-11-30
 - Version: 1.8.2

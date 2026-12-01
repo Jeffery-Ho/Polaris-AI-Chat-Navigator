@@ -1052,11 +1052,14 @@ export function initializeSidepanel() {
 
   function updateIndexedRow(row, item) {
     row.indexItem = item;
-    row.className = `maker-card maker-card-${item.type === "result" ? "ai index-search-result" : item.type}${item.isExpanded ? " is-expanded" : ""}${item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey ? " is-active" : ""}`;
+    row.className = `maker-card maker-card-${item.type === "result" ? "ai index-search-result" : item.type}${item.isExpanded ? " is-expanded" : ""}${item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey ? " is-active" : ""}${item.retainedOnly ? " is-retained-only" : ""}`;
     row.dataset.markerRenderKey = item.key;
+    row.dataset.availability = item.retainedOnly ? "retained" : "mounted";
     row.setAttribute("aria-label", item.image ? (locale === "zh" ? "图片" : "Image") : item.title || item.preview || "Maker");
     row.dataset.groupKey = item.groupKey || "";
-    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments]);
+    if (item.retainedOnly) row.title = locale === "zh" ? "已记忆（当前未在页面挂载），点击尝试定位" : "Retained in memory (unmounted on page); click to locate";
+    else if (row.title) row.removeAttribute("title");
+    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments, Boolean(item.retainedOnly)]);
     if (row.dataset.indexSignature === signature) return;
     row.dataset.indexSignature = signature;
     const copy = element("span", "maker-copy");
@@ -1090,7 +1093,10 @@ export function initializeSidepanel() {
       copy.append(labels);
     }
     const existingThumbnail = row.querySelector(":scope > .maker-thumb");
-    row.replaceChildren(...(existingThumbnail ? [existingThumbnail, copy] : [copy]));
+    const retainedDot = item.retainedOnly && item.type !== "fold" && item.type !== "earlier"
+      ? (() => { const dot = element("span", "maker-retained-dot"); dot.setAttribute("aria-hidden", "true"); return dot; })()
+      : null;
+    row.replaceChildren(...[existingThumbnail, copy, retainedDot].filter(Boolean));
     syncWindowMarkerThumbnail(row, item);
     if (item.type === "user" && item.imageCount > 1) {
       copy.append(element("span", "index-result-meta", locale === "zh" ? `${item.imageCount} 张图片` : `${item.imageCount} images`));
@@ -1193,7 +1199,14 @@ export function initializeSidepanel() {
     autoCopy.append(element("strong", "", locale === "zh" ? "自动补齐更早消息" : "Automatically backfill earlier messages"),
       element("span", "", locale === "zh" ? "在遮罩下加载更早消息，不调用网站接口" : "Loads earlier messages beneath a cover, without website APIs"));
     autoLabel.append(auto, autoCopy);
-    section.append(cards, consent, autoLabel);
+    const containmentLabel = element("label", "index-backfill-toggle"); containmentLabel.dataset.renderContainmentToggle = "true";
+    const containment = document.createElement("input"); containment.type = "checkbox";
+    containment.addEventListener("change", () => send({ command: "update-config", patch: { renderContainment: containment.checked } }));
+    const containmentCopy = element("span", "index-mode-copy");
+    containmentCopy.append(element("strong", "", locale === "zh" ? "屏外消息渲染优化" : "Off-screen rendering optimization"),
+      element("span", "", locale === "zh" ? "对远离视口的已加载消息启用 CSS 渲染隔离，减轻长对话卡顿" : "Apply CSS content-visibility to far off-screen messages to reduce long-chat lag"));
+    containmentLabel.append(containment, containmentCopy);
+    section.append(cards, consent, autoLabel, containmentLabel);
     const retry = element("button", "secondary-button", locale === "zh" ? "重试读取" : "Retry reading");
     retry.type = "button"; retry.dataset.indexRetry = "true"; retry.dataset.settingsFocus = "retry-conversation-index";
     retry.addEventListener("click", () => send({ command: "retry-conversation-index", expectedTabId: state.sourceTabId,
@@ -1252,8 +1265,14 @@ export function initializeSidepanel() {
       input.closest("label").classList.toggle("is-selected", input.checked);
     });
     const toggle = section.querySelector("[data-backfill-toggle]");
-    toggle.hidden = normalizeHistoryMode(snapshot.config?.historyMode) !== "loaded" || !billingAllowsIndex(billing.getView());
+    const inLongMode = normalizeHistoryMode(snapshot.config?.historyMode) === "loaded" && billingAllowsIndex(billing.getView());
+    toggle.hidden = !inLongMode;
     toggle.querySelector("input").checked = snapshot.config?.backfillConsent === "granted";
+    const containmentToggle = section.querySelector("[data-render-containment-toggle]");
+    if (containmentToggle) {
+      containmentToggle.hidden = !inLongMode;
+      containmentToggle.querySelector("input").checked = Boolean(snapshot.config?.renderContainment);
+    }
     const retry = section.querySelector("[data-index-retry]");
     retry.hidden = !index || !["error", "partial"].includes(index.phase);
     retry.disabled = index?.phase === "loading";

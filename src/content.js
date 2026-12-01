@@ -2,6 +2,7 @@ import { showImagePreview } from "./image-preview.js";
 import { billingAllowsIndex, billingAllowsPlatform } from "./billing-access.js";
 import { createContentLifecycle } from "./content-lifecycle.js";
 import { createDOMIndexController } from "./dom-index-controller.js";
+import { createRenderContainment } from "./render-containment.js";
 import { normalizeHistoryMode } from "./history-mode.js";
 import { createDOMConversationSource } from "./dom-conversation-source.js";
 import { conversationReadingState } from "./conversation-reading-state.js";
@@ -380,6 +381,7 @@ export function initializeContent() {
     historyMode: "default",
     // "" until the user decides; only "granted" enables automatic backfill.
     backfillConsent: "",
+    renderContainment: false,
     maxVisible: QUEUE_MAX_VISIBLE,
     maxVisibleUserGroups: 20,
     foldThreshold: 20,
@@ -529,6 +531,10 @@ export function initializeContent() {
     collectQianwenVideoListHeadings(new Set(), extraHeadings);
     return { assistantContainers: getAssistantContainers(), userContainers: getUserContainers(), extraHeadings };
   } });
+  const renderContainment = createRenderContainment({
+    window,
+    getContainers: () => [...getUserContainers(), ...getAssistantContainers()]
+  });
   const conversationIndex = createDOMIndexController({
     window,
     platform: currentPlatformKey(),
@@ -536,6 +542,9 @@ export function initializeContent() {
     imagePlaceholder: locale === "zh" ? "[图片]" : "[Image]",
     // Shared conversations belong to someone else; never backfill them.
     canBackfill: () => !/(?:^|\/)share\//.test(window.location.pathname),
+    onBusyChange(busy) {
+      renderContainment.setSuspended(busy);
+    },
     backfillLabels: locale === "zh"
       ? { title: "Polaris 正在补齐更早消息", running: (count) => `已读取 ${count} 条`, hint: "滚动或点击页面即可停止", stop: "停止",
         iconUrl: backfillIconUrl() }
@@ -544,6 +553,7 @@ export function initializeContent() {
     onChange() {
       syncConversationReading();
       chapterContentRevision += 1;
+      renderContainment.refresh();
       const progress = conversationIndex.snapshot()?.progress;
       // Preserve the initial state even when a small batch completes before the
       // coalesced snapshot timer runs. Subsequent progress remains batched.
@@ -553,8 +563,10 @@ export function initializeContent() {
   let billingView = null;
   function configureConversationIndex() {
     const retainLoaded = billingAllowsIndex(billingView) && state.config.historyMode === "loaded";
-    conversationIndex.configure(isTopLevelFrame() && billingAllowsPlatform(billingView, currentPlatformKey())
-      && currentPlatformKey() !== "default", { retainLoaded, backfill: retainLoaded && state.config.backfillConsent === "granted" });
+    const enabled = isTopLevelFrame() && billingAllowsPlatform(billingView, currentPlatformKey())
+      && currentPlatformKey() !== "default";
+    conversationIndex.configure(enabled, { retainLoaded, backfill: retainLoaded && state.config.backfillConsent === "granted" });
+    renderContainment.configure(enabled && retainLoaded && Boolean(state.config.renderContainment));
   }
   const conversationReading = () => conversationReadingState(conversationIndex.snapshot()).loading;
   function syncConversationReading() {
@@ -742,6 +754,7 @@ export function initializeContent() {
 
     state.isExtensionContextInvalidated = true;
     conversationIndex.dispose();
+    renderContainment.dispose();
     locateFlash.cancel();
     lifecycle.dispose();
     delete globalThis[CONTENT_SCRIPT_INSTANCE_KEY];
@@ -1713,6 +1726,7 @@ export function initializeContent() {
     result.isControlMinimized = Boolean(config && config.isControlMinimized);
     result.historyMode = normalizeHistoryMode(config?.historyMode ?? config?.chatgptHistoryMode);
     result.backfillConsent = ["granted", "declined"].includes(config?.backfillConsent) ? config.backfillConsent : "";
+    result.renderContainment = Boolean(config?.renderContainment);
     if ((Number(config && config.configVersion) || 1) < 2) {
       result.enabledLevelsByPlatform.xiaohongshu = normalizeEnabledLevels(
         [...result.enabledLevelsByPlatform.xiaohongshu, 4],
@@ -1778,7 +1792,8 @@ export function initializeContent() {
       && first.controlPosition?.right === second.controlPosition?.right
       && first.isControlMinimized === second.isControlMinimized
       && first.historyMode === second.historyMode
-      && first.backfillConsent === second.backfillConsent;
+      && first.backfillConsent === second.backfillConsent
+      && first.renderContainment === second.renderContainment;
   }
 
   function hasSyncStorage() {
@@ -5157,7 +5172,8 @@ export function initializeContent() {
       isImageOnly: Boolean(item.isImageOnly),
       ...(item.attachments?.length ? { attachments: item.attachments } : {}),
       ...(item.attachment ? { attachment: item.attachment } : {}),
-      ...(item.image ? { image: item.image } : {})
+      ...(item.image ? { image: item.image } : {}),
+      ...(item.retainedOnly ? { retainedOnly: true } : {})
     };
   }
 
@@ -5199,9 +5215,16 @@ export function initializeContent() {
     const indexed = conversationIndex.enabled() ? conversationIndex.outline(state.config) : null;
     let allMarkerItems = null;
     if (indexed?.items.length) {
+      const retaining = conversationIndex.retaining();
+      const annotatedItems = retaining
+        ? indexed.items.map((item) => {
+          const messageId = indexed.targets.get(item.markerKey)?.messageId;
+          return messageId && !conversationIndex.isMounted(messageId) ? { ...item, retainedOnly: true } : item;
+        })
+        : indexed.items;
       const indexedGroups = [];
       const indexedGroupByKey = new Map();
-      for (const item of indexed.items) {
+      for (const item of annotatedItems) {
         if (item.type === "user") {
           const group = { key: item.groupKey, user: { ...item, previewTitle: item.title }, headings: [], visibleHeadings: [], hasAssistantMessage: true };
           indexedGroups.push(group); indexedGroupByKey.set(item.groupKey, group);
@@ -5217,7 +5240,7 @@ export function initializeContent() {
         }
       }
       items = markerRenderItems(indexedGroups, 0).map(serializableWindowMarkerItem);
-      allMarkerItems = indexed.items;
+      allMarkerItems = annotatedItems;
     }
     const root = document.getElementById(ROOT_ID);
     const fallbackTheme = window.matchMedia(PAGE_THEME_MEDIA_QUERY).matches ? "dark" : "light";
@@ -6308,7 +6331,10 @@ export function initializeContent() {
 
   function handlePageHide(event) {
     cancelPointerDrag("pagehide");
-    if (!event.persisted) conversationIndex.configure(false);
+    if (!event.persisted) {
+      conversationIndex.configure(false);
+      renderContainment.configure(false);
+    }
   }
 
   function handleKeydown(event) {
