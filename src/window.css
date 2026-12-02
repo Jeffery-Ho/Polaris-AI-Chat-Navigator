@@ -1377,10 +1377,10 @@ button { color: inherit; }
 
 .release-notice-dialog {
   box-sizing: border-box;
-  width: min(460px, calc(100vw - 24px));
+  width: min(400px, calc(100vw - 24px));
   max-height: calc(100dvh - 24px);
   margin: auto;
-  padding: var(--polaris-space-4);
+  padding: 20px 22px 22px;
   overflow-y: auto;
   overflow-wrap: anywhere;
   border: 1px solid var(--polaris-border);
@@ -1390,20 +1390,114 @@ button { color: inherit; }
   font: inherit;
 }
 
-.release-notice-dialog::backdrop { background: rgba(9, 9, 11, 0.48); }
-.release-notice-header { display: flex; align-items: flex-start; gap: 12px; }
-.release-notice-title { flex: 1; margin: 0; font-size: 17px; line-height: 1.5; }
-.release-notice-close { flex: 0 0 28px; min-height: 28px; border: 0; border-radius: var(--polaris-radius-sm); background: var(--polaris-bg-subtle); color: inherit; cursor: pointer; font-size: 20px; }
-.release-notice-summary, .release-notice-feedback { color: var(--polaris-text-secondary); font-size: 12px; line-height: 1.65; }
-.release-notice-note + .release-notice-note { border-top: 1px solid var(--polaris-border); padding-top: 12px; }
-.release-notice-note h3 { margin: 12px 0 8px; font-size: 13px; }
-.release-notice-note ul { margin: 0 0 12px; padding-left: 20px; font-size: 13px; line-height: 1.7; }
-.release-notice-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
-.release-notice-acknowledge { margin-left: auto; }
+.release-notice-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.release-notice-dialog::backdrop { background: var(--polaris-overlay); }
+.release-notice-header {
+  display: grid;
+  grid-template-columns: 28px 1fr 28px;
+  align-items: center;
+  gap: 8px;
+}
+.release-notice-title {
+  grid-column: 2;
+  margin: 0;
+  text-align: center;
+  color: var(--polaris-text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+.release-notice-close {
+  grid-column: 3;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--polaris-bg-subtle);
+  color: inherit;
+  cursor: pointer;
+  line-height: 1;
+  transition: background var(--window-fast-duration) var(--polaris-ease), color var(--window-fast-duration) var(--polaris-ease), transform var(--window-fast-duration) var(--polaris-ease);
+}
+.release-notice-close svg {
+  display: block;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.release-notice-close:hover { background: var(--polaris-bg-muted); color: var(--polaris-accent); }
+.release-notice-close:active { transform: scale(0.94); }
+.release-notice-summary {
+  margin: 12px 0 18px;
+  text-align: center;
+  color: var(--polaris-text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.release-notice-notes {
+  padding: 16px;
+  border-radius: var(--polaris-radius-md);
+  background: var(--polaris-bg-subtle);
+}
+.release-notice-note + .release-notice-note {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--polaris-border);
+}
+.release-notice-note h3 {
+  margin: 0 0 8px;
+  color: var(--polaris-text);
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+  letter-spacing: -0.01em;
+}
+.release-notice-note ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--polaris-text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.release-notice-note li + li { margin-top: 6px; }
+.release-notice-note li::marker { color: var(--polaris-accent); }
+.release-notice-feedback {
+  margin: 16px 0 0;
+  text-align: center;
+  color: var(--polaris-text-tertiary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.release-notice-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 14px;
+  margin-top: 20px;
+}
+.release-notice-acknowledge {
+  order: -1;
+  flex: 1 0 100%;
+  width: 100%;
+  min-height: 40px;
+}
 .release-notice-support { display: grid; place-items: center; width: 28px; height: 28px; color: #dc2626; }
 .release-notice-support:hover { color: #b91c1c; }
-.release-notice-support svg { width: 20px; height: 20px; fill: currentColor; }
-.release-notice-dialog :is(button, a):focus-visible { outline: 2px solid var(--polaris-focus); outline-offset: 2px; }
+.release-notice-support svg { width: 18px; height: 18px; fill: currentColor; }
+.release-notice-dialog a:focus-visible { outline: 2px solid var(--polaris-focus); outline-offset: 2px; }
 
 .onboarding-dialog {
   box-sizing: border-box;

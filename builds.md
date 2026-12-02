@@ -8,6 +8,11 @@
 - If the candidate version already meets that requirement, keep it. Otherwise advance at least patch for a small fix (for example, published `1.6.10` → candidate `1.6.11`). Incrementing only the build in `version_name` does not qualify as a store update.
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 
+## 478
+- Date: 2026-12-02
+- Version: 1.9.1
+- Summary: Align the release notice dialog layout, header icon button, spacing, and footer action hierarchy with the onboarding dialog.
+
 ## 477
 - Date: 2026-12-02
 - Version: 1.9.0

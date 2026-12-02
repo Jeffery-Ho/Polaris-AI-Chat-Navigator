@@ -62,9 +62,17 @@ export function createSidepanelReleaseNotice({ document, chrome, locale, t, auto
     const header = element("header", "release-notice-header");
     const title = element("h2", "release-notice-title", t("releaseNotice.title"));
     title.id = "release-notice-title";
-    const close = element("button", "release-notice-close", "×");
+    const close = element("button", "release-notice-close");
     close.type = "button";
     close.setAttribute("aria-label", t("releaseNotice.close"));
+    close.title = t("releaseNotice.close");
+    const dialogCloseIcon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    dialogCloseIcon.setAttribute("viewBox", "0 0 24 24");
+    dialogCloseIcon.setAttribute("aria-hidden", "true");
+    const dialogClosePath = document.createElementNS(dialogCloseIcon.namespaceURI, "path");
+    dialogClosePath.setAttribute("d", "M6 6l12 12M18 6 6 18");
+    dialogCloseIcon.appendChild(dialogClosePath);
+    close.appendChild(dialogCloseIcon);
     close.addEventListener("click", () => dismiss());
     header.append(title, close);
     currentDialog.append(header, element("p", "release-notice-summary", t("releaseNotice.summary", { version: manifest.version_name || manifest.version })));
@@ -104,7 +112,7 @@ export function createSidepanelReleaseNotice({ document, chrome, locale, t, auto
       }
       actions.appendChild(link);
     }
-    const acknowledge = element("button", "secondary-button release-notice-acknowledge", t("releaseNotice.acknowledge"));
+    const acknowledge = element("button", "settings-diagnostic-primary release-notice-acknowledge", t("releaseNotice.acknowledge"));
     acknowledge.type = "button";
     acknowledge.autofocus = true;
     acknowledge.addEventListener("click", () => dismiss());
