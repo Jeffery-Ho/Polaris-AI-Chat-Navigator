@@ -1,5 +1,10 @@
 const RELEASE_NOTES = Object.freeze([
   {
+    version: "1.9.0",
+    en: { title: "Streamlined onboarding and Pro checkout", changes: ["Polaris now uses a clear Free + one-time lifetime Pro model with no trial confusion.", "Shorter onboarding with a side-by-side Pro comparison and faster checkout from the header, platform switcher, and export prompts."] },
+    zh: { title: "新手引导与 Pro 买断体验升级", changes: ["统一采用 Free 免费版 + Pro 一次买断模式，清晰无续费。", "精简新手引导并加入 Pro 对比卡片，支持从顶栏、受限平台与导出弹窗更快捷地解锁 Pro。"] }
+  },
+  {
     version: "1.8.0",
     en: { title: "Fixes and improvements", changes: ["Fixed issues and improved the user experience."] },
     zh: { title: "体验优化", changes: ["修复问题，优化体验。"] }

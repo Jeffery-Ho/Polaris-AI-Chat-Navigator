@@ -1,6 +1,6 @@
 import { buildConversationExport } from "./conversation-export.js";
 
-export function createSidepanelConversationExport({ document: doc, locale, appName, onRead, onDownload, onQuota, onUpgrade, hasUnlimitedExports }) {
+export function createSidepanelConversationExport({ document: doc, locale, appName, onRead, onDownload, onQuota, onUpgrade, onCheckout, getPriceLabel, hasUnlimitedExports }) {
   const win = doc.defaultView;
   const label = (zh, en) => locale === "zh" ? zh : en;
   let sourceKey = "";
@@ -98,19 +98,34 @@ export function createSidepanelConversationExport({ document: doc, locale, appNa
       prompt.setAttribute("aria-labelledby", "export-limit-title");
       const heading = make("h2", "conversation-export-title", label("今天的免费导出次数已用完", "Daily export limit reached"));
       heading.id = "export-limit-title";
-      const detail = make("p", "conversation-export-description", label("明天零点恢复 3 次免费导出。Pro 可不限次数导出。", "Your 3 free exports reset at local midnight. Pro includes unlimited exports."));
+      const priceLabel = getPriceLabel?.() || "";
+      const detail = make("p", "conversation-export-description", priceLabel
+        ? label(`明天零点恢复 3 次免费导出。一次买断 Pro（${priceLabel}）即可不限次数导出并解锁全部平台。`, `Your 3 free exports reset at local midnight. Buy Pro once (${priceLabel}) for unlimited exports and every platform.`)
+        : label("明天零点恢复 3 次免费导出。Pro 可不限次数导出。", "Your 3 free exports reset at local midnight. Pro includes unlimited exports."));
       const actions = make("div", "conversation-export-footer");
       const wait = make("button", "conversation-export-wait", label("明天再试", "Wait until tomorrow"));
-      const upgrade = make("button", "conversation-export-save", label("现在解锁 Pro", "Unlock Pro now"));
+      const upgrade = make("button", "conversation-export-save", priceLabel
+        ? label(`以 ${priceLabel} 买断解锁`, `Unlock Pro · ${priceLabel}`)
+        : label("现在解锁 Pro", "Unlock Pro now"));
       wait.type = upgrade.type = "button";
       wait.addEventListener("click", () => prompt.close());
-      upgrade.addEventListener("click", () => { closeDialog(false); onUpgrade(); });
+      upgrade.addEventListener("click", () => {
+        closeDialog(false);
+        if (priceLabel && onCheckout) onCheckout();
+        else onUpgrade();
+      });
       prompt.addEventListener("close", () => { prompt.remove(); if (current.open) save.focus(); });
       actions.append(wait, upgrade);
       prompt.append(heading, detail, actions);
+      if (priceLabel && onCheckout) {
+        const detailsLink = make("button", "billing-link conversation-export-details", label("查看 Pro 方案详情", "Compare Free & Pro"));
+        detailsLink.type = "button";
+        detailsLink.addEventListener("click", () => { closeDialog(false); onUpgrade(); });
+        prompt.append(detailsLink);
+      }
       current.append(prompt);
       prompt.showModal();
-      wait.focus();
+      upgrade.focus();
     }
     for (const [value, name, hint] of [
       ["md", "Markdown", label("适合编辑、整理笔记", "For editing and notes")],

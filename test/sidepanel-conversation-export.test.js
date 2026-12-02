@@ -8,7 +8,7 @@ const sample = { title: 'Long conversation', scope: 'complete', messages: [
   { role: 'assistant', markdown: '## Answer\n\nBody beyond the focused chapter', text: 'Answer\n\nBody beyond the focused chapter' }
 ] };
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
-function setup({ onRead = async () => sample, copy, download, unlimited = false, locale = 'en', onQuota = async () => ({ locked: false }), onUpgrade } = {}) {
+function setup({ onRead = async () => sample, copy, download, unlimited = false, locale = 'en', onQuota = async () => ({ locked: false }), onUpgrade, onCheckout, getPriceLabel } = {}) {
   const dom = new JSDOM('<body></body>', { pretendToBeVisual: true });
   const { window: win } = dom; const doc = win.document;
   const copied = [], downloads = [], blobs = [];
@@ -17,7 +17,7 @@ function setup({ onRead = async () => sample, copy, download, unlimited = false,
   Object.defineProperty(win.navigator, 'clipboard', { value: { writeText: copy || (async text => copied.push(text)) } });
   win.URL.createObjectURL = blob => { blobs.push(blob); return 'blob:export'; };
   win.URL.revokeObjectURL = () => {};
-  const control = createSidepanelConversationExport({ document: doc, locale, onRead, onQuota, onUpgrade, hasUnlimitedExports: () => unlimited, onDownload: download || (async ({filename}) => { downloads.push(filename); return {ok:true}; }) });
+  const control = createSidepanelConversationExport({ document: doc, locale, onRead, onQuota, onUpgrade, onCheckout, getPriceLabel, hasUnlimitedExports: () => unlimited, onDownload: download || (async ({filename}) => { downloads.push(filename); return {ok:true}; }) });
   doc.body.append(control.element); control.update({ key: 'chat-1', enabled: true, complete: true });
   return { dom, doc, win, control, copied, downloads, blobs };
 }
@@ -228,5 +228,33 @@ test('copying the prompt during a Free download keeps the prompt on the clipboar
     dialog.querySelector('.conversation-export-copy-prompt').click();
     started({ok:true}); await settle();
     assert.deepEqual(s.copied, [dialog.querySelector('.conversation-export-prompt').textContent]);
+  } finally { s.dom.window.close(); }
+});
+
+test('export limit dialog shows lifetime price, supports direct checkout and details link', async () => {
+  let checkouts = 0, upgrades = 0;
+  const s = setup({
+    locale: 'zh',
+    onQuota: async () => ({ locked: true, resetAt: Date.now() + 86400000 }),
+    getPriceLabel: () => '¥42',
+    onCheckout: () => { checkouts++; },
+    onUpgrade: () => { upgrades++; }
+  });
+  try {
+    s.doc.querySelector('.conversation-copy-button').click(); await settle();
+    const dialog = s.doc.querySelector('dialog[open]');
+    dialog.querySelector('.conversation-export-save').click(); await settle();
+    const confirm = dialog.querySelector('dialog.conversation-export-limit[open]');
+    assert.match(confirm.textContent, /¥42/);
+    assert.equal(confirm.querySelector('.conversation-export-save').textContent, '以 ¥42 买断解锁');
+    confirm.querySelector('.conversation-export-save').click();
+    assert.equal(checkouts, 1);
+    assert.equal(upgrades, 0);
+
+    s.doc.querySelector('.conversation-copy-button').click(); await settle();
+    s.doc.querySelector('dialog[open] .conversation-export-save').click(); await settle();
+    const secondConfirm = s.doc.querySelector('dialog.conversation-export-limit[open]');
+    secondConfirm.querySelector('.conversation-export-details').click();
+    assert.equal(upgrades, 1);
   } finally { s.dom.window.close(); }
 });

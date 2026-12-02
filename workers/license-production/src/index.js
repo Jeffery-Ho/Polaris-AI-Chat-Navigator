@@ -256,13 +256,13 @@ async function route(req, env) {
     const idHash = await installationHash(env, data.installationId);
     const secret = text(data.installationToken);
     if (secret.length < 32) throw new ApiError(400, "invalid_installation_token");
-    await stmt(env, "INSERT INTO polaris_billing_installations(id_hash,secret_hash,trial_ends_at,created_at) VALUES(?,?,?,?) ON CONFLICT(id_hash) DO NOTHING", idHash, await hash(env.LICENSE_HASH_SECRET, `installation-secret:${secret}`), Date.now() + 7 * DAY, Date.now()).run();
-    const row = await installation(env, data.installationId, secret);
-    return json({ trialEndsAt: row.trial_ends_at, serverTime: Date.now() });
+    await stmt(env, "INSERT INTO polaris_billing_installations(id_hash,secret_hash,trial_ends_at,created_at) VALUES(?,?,?,?) ON CONFLICT(id_hash) DO NOTHING", idHash, await hash(env.LICENSE_HASH_SECRET, `installation-secret:${secret}`), 0, Date.now()).run();
+    await installation(env, data.installationId, secret);
+    return json({ trialEndsAt: 0, serverTime: Date.now() });
   }
   if (path === "/api/plans" && req.method === "GET") {
-    const row = await installation(env, url.searchParams.get("installationId"), req.headers.get("X-Installation-Token"));
-    return json({ serverTime: Date.now(), trialEndsAt: row.trial_ends_at, plans: [regionalPlan(req)] });
+    await installation(env, url.searchParams.get("installationId"), req.headers.get("X-Installation-Token"));
+    return json({ serverTime: Date.now(), trialEndsAt: 0, plans: [regionalPlan(req)] });
   }
   if (path === "/api/catalog" && req.method === "GET") {
     return json({ serverTime: Date.now(), plans: [regionalPlan(req)] });

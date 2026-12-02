@@ -8,6 +8,11 @@
 - If the candidate version already meets that requirement, keep it. Otherwise advance at least patch for a small fix (for example, published `1.6.10` → candidate `1.6.11`). Incrementing only the build in `version_name` does not qualify as a store update.
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 
+## 477
+- Date: 2026-12-02
+- Version: 1.9.0
+- Summary: Remove the 7-day trial in favor of Free + lifetime Pro, streamline onboarding with a Pro comparison step and inline checkout, add a header Pro button, and offer direct checkout from restricted platform and export-limit prompts.
+
 ## 476
 - Date: 2026-12-01
 - Version: 1.8.4
