@@ -146,7 +146,10 @@ export async function launch({ profile, out, packagePath, fixturePage, fixtureUR
     }
     if (tier === "pro") {
       await setContext("chrome");
-      await execute("return window.SidebarController.show(arguments[0]);", [sidebarId]);
+      await until(async () => {
+        await execute("return window.SidebarController.show(arguments[0]);", [sidebarId]);
+        return true;
+      }, "Firefox 原生侧栏初始化超时");
       await until(() => panel(() => !!document.body), "Firefox 原生侧栏没有挂载");
       await panel(() => {
         window.__polarisQaRedeem = null;
