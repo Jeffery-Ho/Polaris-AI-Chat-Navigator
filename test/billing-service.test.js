@@ -8,9 +8,9 @@ function fixture({ checkoutUrl = 'https://checkout.stripe.com/c/pay/cs_test_fixt
  const fetch = async (url,options={}) => {
   if(offline)throw new Error('offline');
   const path=new URL(url).pathname; const data=options.body?JSON.parse(options.body):{};requests.push({path,data,headers:options.headers});
-  if(path==='/api/trial/start')return Response.json({serverTime:now,trialEndsAt:now+604800000,offerEndsAt:now+604800000});
+  if(path==='/api/trial/start')return Response.json({serverTime:now,trialEndsAt:0});
   if(path==='/api/plans')assert.equal(new URL(url).searchParams.has('billingRegion'),false);
-  if(path==='/api/plans')return Response.json({serverTime:now,trialEndsAt:1000000000+604800000,offerEndsAt:1000000000+604800000,plans:[{id:'pro',billing:'one_time',...(mainland ? {amount:4200,currency:'cny'} : {amount:799,currency:'usd'})}]});
+  if(path==='/api/plans')return Response.json({serverTime:now,trialEndsAt:0,plans:[{id:'pro',billing:'one_time',...(mainland ? {amount:4200,currency:'cny'} : {amount:799,currency:'usd'})}]});
   if(path==='/api/checkout/session'){checkoutCount++;return Response.json({purchaseId:'purchase-1',claimToken:'secret-claim',amount:data.expectedAmount,currency:data.expectedCurrency,checkoutUrl})}
   if(path.endsWith('/status'))return Response.json({status:paid?'paid':'pending',activationReady:paid});
   if(path==='/api/licenses/claim'||path==='/api/licenses/redeem')return Response.json({activationToken:'device-secret',entitlement:{plan:'pro',status:'active',expiresAt:null},offlineUntil:now+86400000});
@@ -23,16 +23,16 @@ function fixture({ checkoutUrl = 'https://checkout.stripe.com/c/pay/cs_test_fixt
  return {service,storage,local,requests,moveToMainland(){mainland=true},setPaid(){paid=true},revoke(){valid=false},setOffline(){offline=true},advance(ms){now+=ms},checkouts:()=>checkoutCount};
 }
 
-test('billing initializes one installation and never exposes credentials in UI state',async()=>{
- const f=fixture();const [a,b]=await Promise.all([f.service.getView(),f.service.getView()]);assert.equal(a.tier,'trial');assert.equal(b.tier,'trial');assert.equal(f.requests.filter(r=>r.path==='/api/trial/start').length,1);assert.equal(a.price.amount,799);assert.equal(JSON.stringify(a).includes('installationToken'),false);
+test('billing initializes one installation as free and never exposes credentials in UI state',async()=>{
+ const f=fixture();const [a,b]=await Promise.all([f.service.getView(),f.service.getView()]);assert.equal(a.tier,'free');assert.equal(b.tier,'free');assert.equal(a.fullAccess,false);assert.equal(f.requests.filter(r=>r.path==='/api/trial/start').length,1);assert.equal(a.price.amount,799);assert.equal(JSON.stringify(a).includes('installationToken'),false);
 });
 
 test('concurrent checkout uses one purchase; only a confirmed claim enables Pro',async()=>{
- const f=fixture();const [a,b]=await Promise.all([f.service.checkout(),f.service.checkout()]);assert.equal(a.checkoutUrl,b.checkoutUrl);assert.equal(f.checkouts(),1);assert.equal((await f.service.purchaseStatus()).tier,'trial');f.setPaid();assert.equal((await f.service.purchaseStatus()).tier,'pro');const publicState=await f.service.getView();assert.equal(JSON.stringify(publicState).includes('device-secret'),false);assert.equal(JSON.stringify(publicState).includes('secret-claim'),false);
+ const f=fixture();const [a,b]=await Promise.all([f.service.checkout(),f.service.checkout()]);assert.equal(a.checkoutUrl,b.checkoutUrl);assert.equal(f.checkouts(),1);assert.equal((await f.service.purchaseStatus()).tier,'free');f.setPaid();assert.equal((await f.service.purchaseStatus()).tier,'pro');const publicState=await f.service.getView();assert.equal(JSON.stringify(publicState).includes('device-secret'),false);assert.equal(JSON.stringify(publicState).includes('secret-claim'),false);
 });
 
 test('redemption uses an installation credential afterward, and offline access has a deadline',async()=>{
- const f=fixture();await f.service.redeem('POL-PRIVATE-KEY');assert.equal(JSON.stringify(f.local).includes('POL-PRIVATE-KEY'),false);f.setOffline();f.advance(600000);assert.equal((await f.service.refresh()).tier,'pro');f.advance(86400001);assert.equal((await f.service.refresh()).tier,'trial');
+ const f=fixture();await f.service.redeem('POL-PRIVATE-KEY');assert.equal(JSON.stringify(f.local).includes('POL-PRIVATE-KEY'),false);f.setOffline();f.advance(600000);assert.equal((await f.service.refresh()).tier,'pro');f.advance(86400001);assert.equal((await f.service.refresh()).tier,'free');
 });
 
 test('server revocation immediately removes cached Pro and validates no original license',async()=>{
@@ -50,8 +50,8 @@ test('installation stays stable across worker restarts and deactivation requires
 test('cached access checks never start network requests and recovery can initialize a previously unavailable service',async()=>{
  const local={};let online=false,calls=0;
  const storage={async get(key){return {[key]:local[key]}},async set(value){Object.assign(local,value)}};
- const service=createBillingService({storage,fetch:async url=>{calls++;if(!online)return Response.json({error:'not_found'},{status:404});if(url.endsWith('/api/trial/start'))return Response.json({serverTime:1000,trialEndsAt:604801000,offerEndsAt:604801000});return Response.json({serverTime:1000,trialEndsAt:604801000,offerEndsAt:604801000,plans:[{id:'pro',billing:'one_time',currency:'usd',amount:799}]})},now:()=>1000});
- assert.equal((await service.getAccess()).available,false);assert.equal(calls,0);assert.equal((await service.getView()).available,false);online=true;assert.equal((await service.refresh()).tier,'trial');
+ const service=createBillingService({storage,fetch:async url=>{calls++;if(!online)return Response.json({error:'not_found'},{status:404});if(url.endsWith('/api/trial/start'))return Response.json({serverTime:1000,trialEndsAt:0});return Response.json({serverTime:1000,trialEndsAt:0,plans:[{id:'pro',billing:'one_time',currency:'usd',amount:799}]})},now:()=>1000});
+ assert.equal((await service.getAccess()).available,false);assert.equal(calls,0);assert.equal((await service.getView()).available,false);online=true;assert.equal((await service.refresh()).tier,'free');
 });
 
 test('content access is available while a license network request is still pending',async()=>{
@@ -84,7 +84,7 @@ test('state from another license service registers again with the current one an
  const view=await f.service.getView();
  assert.deepEqual(f.requests.find(r=>r.path==='/api/trial/start').data,{installationId:'old-id',installationToken:'old-token'});
  assert.equal(f.requests.some(r=>r.path==='/api/licenses/validate'),false);
- assert.equal(view.tier,'trial');assert.equal(view.hasPurchase,false);assert.deepEqual(view.platforms,['kimi','gemini']);
+ assert.equal(view.tier,'free');assert.equal(view.hasPurchase,false);assert.deepEqual(view.platforms,['kimi','gemini']);
  assert.equal(f.local['polaris-billing-v1'].apiOrigin,'https://license.polaris-ai.work/*');
  const again=fixture();again.local['polaris-billing-v1']=structuredClone(f.local['polaris-billing-v1']);
  await again.service.getView();assert.equal(again.requests.some(r=>r.path==='/api/trial/start'),false);
@@ -114,10 +114,9 @@ test('live checkout accepts only a secure cs_live_ session',async()=>{
  assert.equal((await accepted.service.checkout()).checkoutUrl.includes('cs_live_'),true);
 });
 
-test('platforms chosen during trial apply at expiry without deleting local data or extending the trial',async()=>{
- const f=fixture();const trial=await f.service.getView();await f.service.selectPlatforms(['kimi','gemini']);
- const selected=await f.service.getView();assert.equal(selected.fullAccess,true);assert.equal(selected.trialEndsAt,trial.trialEndsAt);
- f.advance(8*86400000);const free=await f.service.getView();assert.equal(free.tier,'free');assert.equal(free.needsPlatformChoice,false);assert.deepEqual(free.platforms,['kimi','gemini']);assert.equal(free.trialEndsAt,trial.trialEndsAt);
+test('platforms chosen on free persist without granting full access',async()=>{
+ const f=fixture();await f.service.getView();await f.service.selectPlatforms(['kimi','gemini']);
+ const selected=await f.service.getView();assert.equal(selected.tier,'free');assert.equal(selected.fullAccess,false);assert.equal(selected.needsPlatformChoice,false);assert.deepEqual(selected.platforms,['kimi','gemini']);assert.equal(selected.trialEndsAt,null);
 });
 
 function slotFixture() {

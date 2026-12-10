@@ -32,6 +32,16 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
     node.textContent = content;
     return node;
   }
+  function iconSvg(pathData, className = "") {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    if (className) svg.setAttribute("class", className);
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", pathData);
+    svg.append(path);
+    return svg;
+  }
   function button(label, action, secondary = false) {
     const node = el("button", secondary ? "secondary-button billing-action" : "settings-diagnostic-primary billing-action", label);
     node.type = "button";
@@ -70,25 +80,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
     return node;
   }
   function tierLabel() {
-    return view?.tier === "pro" ? "Polaris Pro" : view?.tier === "trial" ? text("完整功能试用中", "Full-access trial") : view?.tier === "free" ? "Polaris Free" : text("许可状态暂不可用", "License status unavailable");
-  }
-  function deadline(value) {
-    return new Date(value).toLocaleString(locale === "zh" ? "zh-CN" : "en-US", { dateStyle: "medium", timeStyle: "short" });
-  }
-  function updateTrialCountdown(banner = dialog?.querySelector(".billing-trial")) {
-    if (!banner) return;
-    const remaining = new Date(view?.trialEndsAt).getTime() - (Date.now() + (view?.clockOffset || 0));
-    banner.hidden = !Number.isFinite(remaining) || remaining <= 0;
-    const details = dialog?.querySelector(".billing-trial-details");
-    if (details) details.hidden = banner.hidden;
-    if (banner.hidden) return;
-    const totalMinutes = Math.ceil(remaining / 60000);
-    const values = [Math.floor(totalMinutes / 1440), Math.floor(totalMinutes / 60) % 24, totalMinutes % 60];
-    banner.querySelectorAll(".billing-countdown-number").forEach((node, index) => { node.textContent = String(values[index]).padStart(2, "0"); });
-    banner.querySelector("[role=timer]").setAttribute("aria-label", text(
-      `试用剩余 ${values[0]} 天 ${values[1]} 小时 ${values[2]} 分钟`,
-      `Trial time remaining: ${values[0]} days, ${values[1]} hours, ${values[2]} minutes`
-    ));
+    return view?.tier === "pro" ? "Polaris Pro" : view?.tier === "free" ? "Polaris Free" : text("许可状态暂不可用", "License status unavailable");
   }
   function setView(next) {
     if (!next) return;
@@ -199,11 +191,38 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
     change("processing"); void poll();
   }
 
+  function formatPrice(price = view?.price) {
+    return price ? `${price.currency === "cny" ? "¥" : "$"}${(price.amount / 100).toFixed(price.currency === "cny" ? 0 : 2)}` : "";
+  }
+
   function buy() {
     if (view?.tier === "pro") { close(); return; }
     if (view?.hasPurchase && view.purchaseStatus === "paid") { startPolling(); return; }
     if (!view?.price && !view?.hasPurchase) { void perform(() => request("refresh")); return; }
     void perform(() => request("checkout", { quote: view?.price }));
+  }
+
+  function startCheckout() {
+    if (view?.tier === "pro") { open("upgrade"); return; }
+    open("upgrade");
+    if (view?.hasPurchase && view.purchaseStatus === "paid") { startPolling(); return; }
+    if (!view?.price && !view?.hasPurchase) return;
+    void perform(() => request("checkout", { quote: view?.price }));
+  }
+
+  async function checkoutInline() {
+    if (view?.tier === "pro") return { ok: true, pro: true };
+    if (view?.hasPurchase && view.purchaseStatus === "paid") {
+      open("processing");
+      startPolling();
+      return { ok: true, polling: true };
+    }
+    if (!view?.price && !view?.hasPurchase) {
+      open("upgrade");
+      return { ok: false, openedUpgrade: true };
+    }
+    await request("checkout", { quote: view?.price });
+    return { ok: true };
   }
 
   function goBack() {
@@ -229,66 +248,59 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
     dismiss.disabled = busy;
     header.append(nav);
     const body = el("div", "billing-body");
-    let trialBanner = null;
     const heading = el("h1", "billing-title"); heading.id = "billing-title";
     const lead = el("p", "billing-copy");
     body.append(heading, lead);
     const back = () => change("upgrade");
 
     const pending = view?.hasPurchase && !["failed", "canceled"].includes(view.purchaseStatus);
-    const formattedPrice = view?.price ? `${view.price.currency === "cny" ? "¥" : "$"}${(view.price.amount / 100).toFixed(view.price.currency === "cny" ? 0 : 2)}` : "";
+    const formattedPrice = formatPrice(view?.price);
     if (screen === "upgrade") {
       if (view?.tier === "pro") {
         heading.textContent = text("你的 Polaris Pro", "Your Polaris Pro");
         heading.classList.add("billing-visually-hidden");
         lead.remove();
       } else {
-        heading.textContent = text("长对话，更得心应手。", "Long chats, made effortless.");
-        lead.textContent = text("解锁全部支持的平台与长对话模式，一次购买，长期使用。", "Unlock every supported platform and long conversation mode. Buy once, use it for good.");
-        if (view?.tier === "trial" && view.trialEndsAt) {
-          trialBanner = el("section", "billing-trial");
-          trialBanner.setAttribute("aria-label", text("完整功能试用", "Full-access trial"));
-          const copy = el("div", "billing-trial-copy");
-          const end = el("time", "billing-trial-deadline", text(`试用至 ${deadline(view.trialEndsAt)}`, `Trial ends ${deadline(view.trialEndsAt)}`));
-          const endsAt = new Date(view.trialEndsAt);
-          if (Number.isFinite(endsAt.getTime())) end.dateTime = endsAt.toISOString();
-          copy.append(el("strong", "billing-trial-title", text("试用剩余", "Trial ends in")));
-          const countdown = el("div", "billing-countdown");
-          countdown.setAttribute("role", "timer");
-          for (const unit of [text("天", "days"), text("小时", "hrs"), text("分钟", "mins")]) {
-            const part = el("span", "billing-countdown-part");
-            part.setAttribute("aria-hidden", "true");
-            part.append(el("span", "billing-countdown-number"), el("span", "billing-countdown-unit", unit));
-            countdown.append(part);
-          }
-          trialBanner.append(copy, countdown);
-          updateTrialCountdown(trialBanner);
-          const details = el("p", "billing-trial-details");
-          details.hidden = trialBanner.hidden;
-          details.append(end, document.createTextNode(text("。结束后自动转为 Free，不自动扣款。", ". Then switches to Free. No automatic charge.")));
-          body.append(details);
-        }
+        heading.textContent = text("免费开始，一次解锁 Pro。", "Start free. Unlock Pro once.");
+        lead.textContent = text("Free 免费开始，Pro 一次买断永久使用，无自动续费。", "Start with Free, or buy Pro once for lifetime access with no renewals.");
         body.append(el("h2", "billing-plans-title", text("选择适合你的方案", "Choose your plan")));
         const plans = el("div", "billing-plans");
         const free = el("section", "billing-plan billing-plan-free");
-        free.append(el("h2", "billing-plan-name", "Free"), el("p", "billing-plan-description", text("日常浏览，从常用平台开始。", "Everyday reading on your go-to platforms.")), el("strong", "billing-price", "$0"), el("p", "billing-plan-term", text("免费使用", "Free to use")));
+        free.append(
+          el("h2", "billing-plan-name", "Free"),
+          el("p", "billing-plan-description", text("日常使用，覆盖你最常用的平台。", "Everyday reading on your go-to platforms.")),
+          el("strong", "billing-price", view?.price?.currency === "cny" || (!view?.price && locale === "zh") ? "¥0" : "$0"),
+          el("p", "billing-plan-term", text("免费使用", "Free to use"))
+        );
         const freeFeatures = el("ul", "billing-features");
-        for (const line of [text("任意两个平台", "Any two platforms"), text("可随时更换", "Switch platforms anytime"), text("每天导出 3 次", "3 exports per day"), text("保留本地数据", "Keep your local data")]) freeFeatures.append(el("li", "", line));
-        free.append(el("p", "billing-plan-assurance", text("无需填写支付信息。", "No payment details needed.")), button(text("继续免费使用", "Continue for free"), () => view?.needsPlatformChoice ? change("platforms") : close(), true));
+        for (const line of [
+          text("可同时在 2 个平台使用", "Use 2 platforms at a time"),
+          text("目录：在已加载的消息中快速跳转", "TOC: jump within the messages already loaded"),
+          text("每天最多成功导出 3 次，可选 Markdown 或 HTML", "Up to 3 successful Markdown or HTML exports per day"),
+          text("任意浏览器可用，无需许可证", "Works in any browser, no license needed"),
+          text("对话只留在本机，不会上传", "Conversations stay on your device, never uploaded")
+        ]) freeFeatures.append(el("li", "", line));
+        free.append(el("p", "billing-plan-assurance", text("无需绑卡，到期不会自动扣款。", "No card needed. No automatic charge.")), button(text("继续免费使用", "Continue for free"), () => view?.needsPlatformChoice ? change("platforms") : close(), true));
         const pro = el("section", "billing-plan billing-plan-pro");
         pro.append(el("div", "billing-plan-banner", text("解锁完整体验", "Unlock the full experience")));
-        pro.append(el("h2", "billing-plan-name", "Pro"), el("p", "billing-plan-description", text("跨平台查找更早的回答，保留已加载的长对话内容。", "Find earlier answers across platforms. Keep loaded messages searchable.")));
+        pro.append(el("h2", "billing-plan-name", "Pro"), el("p", "billing-plan-description", text("为长对话设计，覆盖全部平台。", "For very long chats, on every platform.")));
         if (!pending) {
           if (view?.price) {
             const price = el("div", "billing-price-row");
             price.append(el("strong", "billing-price", formattedPrice));
-            pro.append(price, el("p", "billing-plan-term", text("一次买断", "Lifetime access")));
+            pro.append(price, el("p", "billing-plan-term", text("一次买断 · 永久使用", "One-time payment · Lifetime access")));
           } else pro.append(el("p", "billing-price-unavailable", text("一次买断：中国大陆 ¥42，其他地区 US$7.99。请重试以获取当前网络地区的报价。", "Lifetime access: ¥42 in mainland China, US$7.99 elsewhere. Retry to get the price for your network region.")));
         }
         const features = el("ul", "billing-features");
-        for (const line of [text("全部支持的平台", "Every supported platform"), text("长对话模式", "Long conversation mode"), text("导出不限次数", "Unlimited exports"), text("最多 3 个浏览器", "Up to 3 browsers")]) features.append(el("li", "", line));
+        for (const line of [
+          text("全部已支持平台", "Every supported platform"),
+          text("长对话模式：目录保留更早的消息，适合超长聊天", "Long conversation mode: keep earlier messages in the TOC, built for very long chats"),
+          text("不限次数导出 Markdown / HTML", "Unlimited Markdown / HTML exports"),
+          text("对话只留在本机，不会上传", "Conversations stay on your device, never uploaded"),
+          text("最多 3 个浏览器", "Up to 3 browsers")
+        ]) features.append(el("li", "", line));
         features.lastChild.append(el("span", "billing-feature-note", text("同一浏览器的每个 Profile 单独计算", "Each browser profile counts separately")));
-        pro.append(el("p", "billing-plan-assurance", text("一次购买，无需续费。", "One purchase. No renewals.")));
+        pro.append(el("p", "billing-plan-assurance", text("通过 Stripe 安全支付 · 一次买断，无自动续费。", "Secure checkout by Stripe · One-time purchase, no renewals.")));
         if (pending) {
           pro.append(note(view.purchaseStatus === "paid" ? text("付款已确认，等待激活。无需再次购买。", "Payment confirmed. Activation pending; no need to purchase again.") : text("可以继续打开原付款页；若已付款，请查看进度。", "Reopen your existing checkout, or check progress if you’ve already paid.")));
           pro.append(button(view.purchaseStatus === "paid" ? text("重试激活", "Retry activation") : text("继续付款", "Continue to checkout"), buy));
@@ -321,6 +333,36 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
         body.append(selector);
         syncPlan();
         plans.append(pro, free); body.append(plans);
+        const versus = el("section", "billing-versus");
+        versus.append(el("h2", "billing-section-title", text("为什么选择 Polaris？", "Why Polaris?")));
+        const versusCards = el("div", "billing-versus-cards");
+        const makeVersusCard = (kind, titleText, items, pathData) => {
+          const card = el("article", `billing-versus-card is-${kind}`);
+          card.append(el("h3", "billing-versus-title", titleText));
+          const list = el("ul", "billing-versus-list");
+          for (const itemText of items) {
+            const row = el("li", "billing-versus-item");
+            row.append(iconSvg(pathData, "billing-versus-mark"), el("span", "", itemText));
+            list.append(row);
+          }
+          card.append(list);
+          return card;
+        };
+        const otherCard = makeVersusCard("other", text("其他 GPT 插件", "Other GPT plugins"), [
+          text("按月订阅，长期成本高", "Monthly fees add up"),
+          text("仅限单个 AI 平台", "Single-platform only"),
+          text("仅能跳标题，长对话易卡顿", "Basic jumps, fragile on long chats"),
+          text("侵入页面排版，遮挡内容", "Cluttered overlays on the chat")
+        ], "M6 6l12 12M18 6 6 18");
+        const polarisCard = makeVersusCard("polaris", "Polaris Pro", [
+          text("一次买断永久用，无续费", "One-time buy, zero renewals"),
+          text("原生支持 11 个主流 AI 平台", "Works across 11 AI platforms"),
+          text("长对话模式 + 大纲 + 无限导出", "Long-chat mode, outline & exports"),
+          text("原生侧栏，对话纯本地不上传", "Native sidepanel, 100% local data")
+        ], "M5 12.5 9.5 17 19 7.5");
+        versusCards.append(otherCard, polarisCard);
+        versus.append(versusCards);
+        body.append(versus);
         const comparison = el("table", "billing-comparison");
         comparison.append(el("caption", "billing-section-title", text("功能对比", "Compare features")));
         const rows = [
@@ -349,10 +391,10 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
       body.append(links);
       const faq = el("section", "billing-faq"); faq.append(el("h2", "billing-section-title", text("常见问题", "Common questions")));
       for (const [question, answer] of [
-        ...(isPro ? [] : [[text("试用结束后会怎样？", "What happens after my trial?"), text("自动进入 Free，你可以选择任意两个平台并随时更换。长对话模式将不可用，但已有本地数据不会删除。不会自动扣款。", "You move to Free and can choose any two platforms, switching anytime. Long conversation mode becomes unavailable; local data stays. There is no automatic charge.")]]),
-        [text("买断是否需要续费？", "Does lifetime access renew?"), text("一次购买，无需续费。价格按当前网络地区自动确定，试用期间与到期后相同。", "One purchase, no renewals. Pricing follows your current network region and stays the same after your trial.")],
+        [text("买断是否需要续费？", "Does lifetime access renew?"), text("一次购买，永久有效，无需续费。价格按当前网络地区自动确定。", "One purchase, lifetime access, no renewals. Pricing follows your current network region.")],
         [text("许可证可以在几个浏览器使用？", "How many browsers can I activate?"), text("最多同时激活 3 个，可与朋友分享。同一浏览器的每个 Profile 单独计算，例如 Dia 的 Work 和 Default 算 2 个。名额用完后，可以选择停用其中一个，再激活新的浏览器。", "Up to 3 at a time, and you can share with friends. Each browser profile counts separately, so Dia’s Work and Default count as 2. When all 3 are in use, deactivate one to activate a new browser.")],
-        [text("长对话模式能做什么？", "What does long conversation mode do?"), text("聊了上百条，也能通过目录和大纲浏览已加载的内容。它只处理 Polaris 可访问的对话内容，不会增加 ChatGPT 的上下文窗口。", "Browse loaded content in chats with hundreds of messages through the table of contents and outline. It works with content available to Polaris and does not extend ChatGPT’s context window.")]
+        [text("长对话模式能做什么？", "What does long conversation mode do?"), text("聊了上百条，也能通过目录和大纲浏览已加载的内容。它只处理 Polaris 可访问的对话内容，不会增加 ChatGPT 的上下文窗口。", "Browse loaded content in chats with hundreds of messages through the table of contents and outline. It works with content available to Polaris and does not extend ChatGPT’s context window.")],
+        [text("Polaris 会上传我的对话内容吗？", "Does Polaris upload my chat content?"), text("不会。Polaris 只读取你当前打开页面上的回答，并在浏览器本地生成导航；对话内容不会发送给开发者或任何第三方服务器。Pro 许可证校验只使用随机的安装标识，不涉及对话内容。", "No. Polaris reads the answers on the page you have open and builds its navigation locally in your browser. Conversation content is not sent to the developer or to third-party servers. Pro license checks use a random installation identifier, not your chats.")]
       ]) { const item = el("details"); item.append(el("summary", "", question), el("p", "billing-copy", answer)); faq.append(item); }
       body.append(faq);
       const closing = el("section", "billing-closing");
@@ -429,12 +471,20 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
       const icon = el("img", "billing-platform-target"); icon.src = chrome.runtime.getURL(targetPlatform.favicon); icon.alt = "";
       heading.before(icon);
       heading.textContent = text(`${targetPlatform.label} 未在你的免费平台中`, `${targetPlatform.label} isn't one of your free platforms`);
-      lead.textContent = text("Free 可同时使用两个平台。你可以免费替换其中一个，或升级 Pro 使用全部平台。", "Free includes two platforms at a time. Replace one for free, or upgrade to Pro for every platform.");
+      lead.textContent = text("Free 可同时使用两个平台。一次买断 Pro 即可解锁全部平台与长对话模式，也可免费替换当前平台。", "Free includes two platforms at a time. Buy Pro once to unlock every platform and long conversation mode, or replace a free platform.");
       const names = (view?.platforms || []).map(key => SUPPORTED_PLATFORMS.find(platform => platform.key === key)?.label).filter(Boolean).join(", ");
       if (names) body.append(el("p", "billing-copy", text(`当前免费平台：${names}`, `Current free platforms: ${names}`)));
-      body.append(button(text(`更换免费平台，启用 ${targetPlatform.label}`, `Change free platforms to enable ${targetPlatform.label}`), () => change(view?.platforms?.length === 2 ? "replace-platform" : "platforms")),
-        button(text("Get Pro · 使用全部平台", "Get Pro · Use every platform"), back, true));
-      body.append(el("p", "billing-copy", text("更换不会删除已保存的本地数据。", "Changing platforms keeps your saved local data.")));
+      const directBuyLabel = pending
+        ? (view.purchaseStatus === "paid" ? text("重试激活 Pro", "Retry Pro activation") : text("继续付款 · 解锁全部平台", "Continue checkout · Unlock all"))
+        : formattedPrice
+          ? text(`以 ${formattedPrice} 买断 · 解锁全部平台`, `Buy Pro (${formattedPrice}) · All platforms`)
+          : text("Get Pro · 使用全部平台", "Get Pro · Use every platform");
+      body.append(
+        button(directBuyLabel, () => (pending || formattedPrice ? startCheckout() : back())),
+        button(text(`更换免费平台，启用 ${targetPlatform.label}`, `Change free platforms to enable ${targetPlatform.label}`), () => change(view?.platforms?.length === 2 ? "replace-platform" : "platforms"), true),
+        link(text("查看 Pro 方案详情", "Compare Free & Pro"), back)
+      );
+      body.append(el("p", "billing-copy", text("一次买断，无自动续费；更换免费平台也不会删除已保存的本地数据。", "One-time purchase with no renewals. Switching free platforms keeps your saved local data.")));
     } else if (screen === "replace-platform" && targetPlatform) {
       heading.textContent = text(`用 ${targetPlatform.label} 替换哪个平台？`, `Which platform should ${targetPlatform.label} replace?`);
       lead.textContent = text("被替换的平台将停止使用 Polaris，已有本地数据会保留。", "Polaris will stop working on the replaced platform. Your saved local data stays.");
@@ -456,9 +506,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
       body.append(list, save, link(text("取消", "Cancel"), close));
     } else if (screen === "platforms") {
       heading.textContent = text("挑选常用的两个平台", "Choose your two go-to platforms");
-      lead.textContent = view?.tier === "trial"
-        ? text("试用期间全部平台仍可用。选择会在试用结束后生效，也可从顶部平台图标随时更换。", "Every platform stays available during your trial. These choices apply when it ends. Change them anytime from the top platform icon.")
-        : text("Free 可同时使用两个平台，之后可从顶部平台图标随时更换。已有本地数据会保留。", "Free includes two platforms at a time. Change them anytime from the top platform icon. Your saved local data stays.");
+      lead.textContent = text("Free 可同时使用两个平台，之后可从顶部平台图标随时更换。已有本地数据会保留。", "Free includes two platforms at a time. Change them anytime from the top platform icon. Your saved local data stays.");
       const picker = createPlatformPicker({ document, chrome, locale, selection, onChange(next) { selection = next; save.disabled = busy || next.length !== 2; } });
       picker.setBusy(busy);
       const choiceHeading = el("div", "platform-choice-heading");
@@ -477,7 +525,6 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
     const openQuestions = [...dialog.querySelectorAll("details")].map(node => node.open);
     dialog.replaceChildren(header, body);
     if (screen === "success" && screenChanged) celebrate(body.querySelector(".billing-success-star"));
-    if (trialBanner) header.after(trialBanner);
     if (!screenChanged) dialog.querySelectorAll("details").forEach((node, index) => { node.open = !!openQuestions[index]; });
     if (focus || screenChanged) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); win.scrollTo?.({ top: 0, behavior: "auto" }); }
     else if (focusKey) {
@@ -565,7 +612,6 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
     section.append(el("h2", "settings-section-title", tierLabel()));
     if (view?.tier === "pro") section.append(el("p", "billing-copy", text("买断许可 · 最多 3 个浏览器 · 无自动续费", "Lifetime license · Up to 3 browsers · No recurring charges")));
     if (view?.remoteDeactivated) section.append(note(text("本浏览器已在另一个浏览器中停用，Pro 已退出。可以使用许可证重新激活。", "This browser was deactivated from another browser and left Pro. Reactivate anytime with your license.")));
-    if (view?.tier === "trial") section.append(el("p", "billing-copy", text(`试用至 ${deadline(view.trialEndsAt)}，之后自动转为 Free，不自动扣款。`, `Trial ends ${deadline(view.trialEndsAt)}, then switches to Free with no automatic charge.`)));
     if (view?.unavailable) section.append(note(text("许可服务暂时无法连接。请稍后重试。", "The license service is unavailable. Please retry later.")));
     if (view?.tier === "pro" && view.activations?.length) section.append(el("h3", "billing-devices-title", text("已激活的浏览器", "Active browsers")), deviceList(view.activations, "settings"));
     else if (view?.tier === "pro") section.append(button(text("停用本浏览器", "Deactivate this browser"), () => open("deactivate"), true));
@@ -605,7 +651,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
       action.dataset.settingsDestination = "license";
       surface.append(header, action); frame.append(surface); entry.append(status, frame);
     }
-    entry.querySelector(".settings-pro-status").hidden = view?.tier !== "trial";
+    entry.querySelector(".settings-pro-status").hidden = true;
     entry.querySelector(".settings-pro-title").textContent = view?.tier === "pro" ? "Polaris Pro" : "Get Pro";
     entry.querySelector(".settings-pro-subtitle").textContent = view?.tier === "pro"
       ? text("已激活 · 最多 3 个浏览器", "Active · Up to 3 browsers")
@@ -620,7 +666,6 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
   });
   const refresh = () => {
     if (document.hidden) { stopPolling(); return; }
-    updateTrialCountdown();
     void request("get").then(() => {
       if (!busy && dialog && ["checkout", "processing"].includes(screen) && view?.hasPurchase) startPolling();
     }).catch(() => {});
@@ -630,7 +675,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
   const refreshTimer = win.setInterval(refresh, 60000);
   win.addEventListener("pagehide", () => { stopPolling(); win.clearInterval(refreshTimer); }, { once: true });
   return {
-    ready, open, close, mountSettings, mountSettingsEntry,
+    ready, open, close, startCheckout, checkoutInline, formatPrice, mountSettings, mountSettingsEntry,
     selectPlatforms: platforms => request("platforms", { platforms }),
     isOpen: () => !!dialog,
     back: goBack,

@@ -599,3 +599,8 @@
     animation-duration: 0.01ms !important;
   }
 }
+
+button:focus,
+button:focus-visible {
+  outline: none !important;
+}

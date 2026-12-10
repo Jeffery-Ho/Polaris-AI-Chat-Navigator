@@ -409,11 +409,33 @@ test("the license email explains activation, the 3-browser limit, the product an
     assert.match(body, /up to 3 browsers/);
     assert.match(body, /最多同时激活 3 个浏览器/);
     assert.match(body, /long conversation mode/);
-    assert.match(body, /jefferyho\.build@gmail\.com/);
+    assert.match(body, /support@polaris-ai\.work/);
+    assert.match(body, /https:\/\/discord\.gg\/cdrM7Xqmzh/);
     assert.match(body, /github\.com\/Jeffery-Ho\/Polaris-AI-Chat-Navigator\/issues/);
     assert.match(body, /https:\/\/polaris-ai\.work\//);
     assert.doesNotMatch(body, /no device limit|unlimited/i);
   }
-  assert.match(mail.html, /href="mailto:jefferyho\.build@gmail\.com"/);
+  assert.match(mail.html, /href="mailto:support@polaris-ai\.work"/);
+  assert.match(mail.html, /<a href="https:\/\/discord\.gg\/cdrM7Xqmzh"[^>]*><img src="https:\/\/license\.polaris-ai\.work\/email\/discord\.png"/);
+  assert.match(mail.html, /<a href="https:\/\/polaris-ai\.work\/"[^>]*><img src="https:\/\/polaris-ai\.work\/icons\/polaris-icon-96\.png"[^>]*alt="Polaris 官网"/);
+  assert.doesNotMatch(mail.html, />Join the Polaris community on Discord</, "Discord shows as an icon, not a text link");
+  assert.match(mail.html, /<h1[^>]*>Polaris Pro license<\/h1>/);
+  assert.match(mail.html, /<h1[^>]*>Polaris Pro 许可证<\/h1>/);
+  assert.match(mail.html, /border:1px dashed[^>]*>POL-a{64}<\/div>/, "the key sits in a dashed code box");
+  assert.match(mail.html, /<img src="https:\/\/polaris-ai\.work\/icons\/polaris-icon-96\.png"/);
+  assert.match(mail.html, /<a href="https:\/\/polaris-ai\.work\/"[^>]*>点击这里进行安装<\/a>/);
+  assert.match(mail.html, /<a href="https:\/\/polaris-ai\.work\/faq\/"[^>]*>FAQ<\/a>/);
+  assert.match(mail.html, /<a href="https:\/\/polaris-ai\.work\/zh\/faq\/"[^>]*>常见问题（FAQ）<\/a>/);
+  assert.match(mail.text, /FAQ \(https:\/\/polaris-ai\.work\/faq\/\)/);
+  assert.match(mail.text, /常见问题（FAQ） \(https:\/\/polaris-ai\.work\/zh\/faq\/\)/);
+  assert.match(mail.text, /get it here \(https:\/\/polaris-ai\.work\/\)/);
   assert.doesNotMatch(licenseEmail("<b>x</b>").html, /<b>x<\/b>/);
+});
+
+test("the worker serves the Discord badge PNG used by the license email", async () => {
+  const response = await worker.fetch(new Request("https://license.invalid/email/discord.png"), {});
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("Content-Type"), "image/png");
+  const bytes = new Uint8Array(await response.arrayBuffer());
+  assert.deepEqual([...bytes.slice(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 });

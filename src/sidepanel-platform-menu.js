@@ -77,11 +77,7 @@ export function createSidepanelPlatformMenu({ document, chrome, locale, getView,
     menu.replaceChildren();
     const title = element("div", "platform-menu-heading");
     title.append(element("strong", "", text("切换平台", "Switch platform")));
-    const tier = element("span", "platform-menu-tier", view?.tier === "pro" ? "Pro" : view?.tier === "trial" ? text("试用中", "Trial") : view?.available ? `Free · ${view.platforms?.length || 0} / 2` : text("平台", "Platforms"));
-    if (view?.tier === "trial") {
-      tier.classList.add("is-trial");
-      tier.title = text("全部平台试用中", "Full-access trial");
-    }
+    const tier = element("span", "platform-menu-tier", view?.tier === "pro" ? "Pro" : view?.available ? `Free · ${view.platforms?.length || 0} / 2` : text("平台", "Platforms"));
     title.append(tier);
     menu.append(title);
     for (const allowed of [true, false]) {

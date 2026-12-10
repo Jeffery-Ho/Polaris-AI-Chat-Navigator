@@ -693,8 +693,8 @@ test("the settings home mounts the Pro card above its menu and reacts to entitle
     assert.equal(entry.parentElement.firstElementChild, entry);
     assert.equal(entry.nextElementSibling.classList.contains('settings-home-menu'), true);
     assert.equal(doc.querySelector('.settings-home-menu [data-settings-destination="license"]'), null);
-    s.send({ type: 'POLARIS_BILLING_UPDATED', view: { available: true, tier: 'trial', fullAccess: true } });
-    assert.equal(entry.querySelector('.settings-pro-status').hidden, false);
+    s.send({ type: 'POLARIS_BILLING_UPDATED', view: { available: true, tier: 'free', fullAccess: false } });
+    assert.equal(entry.querySelector('.settings-pro-status').hidden, true);
     action.focus(); action.click();
     assert.ok(doc.querySelector('.billing-page'));
     assert.equal(doc.querySelector('#polaris-window').hidden, true);
@@ -1512,8 +1512,14 @@ test("支持网站的顶部平台图标可操作，刷新保留菜单，未选�
     doc.querySelector(".billing-header button").click();
     s.send({ type: "POLARIS_WINDOW_STATE", tabId: 7, snapshot: { ...s.snapshot, platform: "gemini" } });
     assert.match(doc.querySelector(".billing-settings h2").textContent, /Gemini/);
-    doc.querySelector(".billing-settings button").click(); assert.equal(doc.querySelector(".billing-page").dataset.screen, "replace-platform");
+    doc.querySelector(".billing-settings .secondary-button").click(); assert.equal(doc.querySelector(".billing-page").dataset.screen, "replace-platform");
     doc.querySelector(".billing-link").click();
+    assert.ok(doc.querySelector(".window-pro-button"));
+    doc.querySelector(".window-pro-button").click(); assert.equal(doc.querySelector(".billing-page").dataset.screen, "upgrade");
+    doc.querySelector(".billing-header button").click();
+    s.send({ type: "POLARIS_BILLING_UPDATED", view: { available: true, tier: "pro", fullAccess: true, platforms: [] } });
+    assert.equal(doc.querySelector(".window-pro-button"), null);
+    s.send({ type: "POLARIS_BILLING_UPDATED", view: { available: true, tier: "free", fullAccess: false, platforms: ["chatgpt", "kimi"], needsPlatformChoice: false } });
     doc.querySelector(".window-platform").click(); assert.ok(doc.querySelector(".window-platform-menu"));
     s.send({ type: "POLARIS_WINDOW_STATE", tabId: 7, snapshot: { ...s.snapshot, platform: "", supportedRoute: false } });
     assert.equal(doc.querySelector(".window-platform"), null); assert.equal(doc.querySelector(".window-platform-menu"), null);

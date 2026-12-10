@@ -4,9 +4,13 @@ import { createPlatformPicker } from "./sidepanel-platform-picker.js";
 export const ONBOARDING_STORAGE_KEY = "polaris-onboarding-version";
 export const ONBOARDING_VERSION = 1;
 const RELEASE_NOTICE_STORAGE_KEY = "polaris-release-notice-version";
-const STEP_KEYS = ["platforms", "open", "source", "jump", "outline", "search", "copy"];
+const STEP_KEYS = ["platforms", "jump", "outline", "search"];
 const LOOP_REST_MS = 1600;
 const CURSOR_TRAVEL_MS = 480;
+
+function formatPrice(price) {
+  return price ? `${price.currency === "cny" ? "¥" : "$"}${(price.amount / 100).toFixed(price.currency === "cny" ? 0 : 2)}` : "";
+}
 
 export function createSidepanelOnboarding({ document, chrome, locale, t, platforms = SUPPORTED_PLATFORMS, platformChoice, onAutomaticDismiss = () => {} }) {
   const window = document.defaultView;
@@ -333,7 +337,7 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
 
   function open({ automatic = false } = {}) {
     if (dialog?.open) return;
-    const steps = platformChoice && platformChoice.getView()?.tier !== "pro" ? [...STEP_KEYS, "choose"] : STEP_KEYS;
+    const steps = platformChoice && platformChoice.getView()?.tier !== "pro" ? [...STEP_KEYS, "pro", "choose"] : STEP_KEYS;
     const view = platformChoice?.getView();
     const currentPlatform = platformChoice?.getCurrentPlatform?.();
     let choiceSelection = view?.platforms?.length ? [...view.platforms]
@@ -348,13 +352,20 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
     currentDialog.setAttribute("aria-labelledby", "onboarding-title");
     currentDialog.setAttribute("aria-describedby", "onboarding-body");
     const header = element("header", "onboarding-header");
+    const previous = element("button", "release-notice-close onboarding-previous");
+    previous.appendChild(svg(["m15 18-6-6 6-6"]));
+    previous.type = "button";
+    previous.setAttribute("aria-label", t("onboarding.previous"));
+    previous.title = t("onboarding.previous");
+    previous.addEventListener("click", () => show(index - 1));
     const eyebrow = element("p", "onboarding-eyebrow");
     const close = element("button", "release-notice-close onboarding-close");
     close.appendChild(svg(["M6 6l12 12M18 6 6 18"]));
     close.type = "button";
     close.setAttribute("aria-label", t("onboarding.close"));
+    close.title = t("onboarding.close");
     close.addEventListener("click", () => dismiss());
-    header.append(eyebrow, close);
+    header.append(previous, eyebrow, close);
     const figure = element("div", "onboarding-figure");
     const card = element("div", "onboarding-card");
     const title = element("h2", "onboarding-title");
@@ -362,6 +373,64 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
     const body = element("p", "onboarding-body");
     body.id = "onboarding-body";
     card.append(title, body);
+    const proCard = element("div", "onboarding-pro");
+    proCard.hidden = true;
+    const proError = element("p", "platform-choice-error onboarding-pro-error");
+    proError.setAttribute("role", "alert");
+    proError.hidden = true;
+    const renderProCard = () => {
+      const currentView = platformChoice?.getView() || view;
+      const formattedPrice = formatPrice(currentView?.price);
+      proCard.replaceChildren();
+      proError.hidden = true;
+
+      const versusCards = element("div", "billing-versus-cards onboarding-pro-versus");
+      const makeCard = (kind, titleText, items, pathData, extraHead = null) => {
+        const box = element("article", `billing-versus-card is-${kind}`);
+        if (extraHead) box.append(extraHead);
+        else box.append(element("h3", "billing-versus-title", titleText));
+        const list = element("ul", "billing-versus-list");
+        for (const itemText of items) {
+          const row = element("li", "billing-versus-item");
+          row.append(svg([pathData], "billing-versus-mark"), element("span", "", itemText));
+          list.append(row);
+        }
+        box.append(list);
+        return box;
+      };
+
+      const polarisHead = element("div", "onboarding-pro-card-head");
+      const star = element("span", "onboarding-pro-star");
+      star.setAttribute("aria-hidden", "true");
+      const starImg = element("img", "");
+      starImg.src = chrome.runtime.getURL("icons/pro-entry-star.svg");
+      starImg.alt = "";
+      starImg.width = 96;
+      starImg.height = 86;
+      star.append(starImg);
+      const headCopy = element("div", "onboarding-pro-head-copy");
+      headCopy.append(
+        element("h3", "billing-versus-title", "Polaris Pro"),
+        element("p", "onboarding-pro-card-price", `${formattedPrice || label("¥42 / $7.99", "$7.99")} · ${label("一次买断", "one-time")}`)
+      );
+      polarisHead.append(star, headCopy);
+
+      const otherCard = makeCard("other", label("其他 GPT 插件", "Other GPT plugins"), [
+        label("按月订阅，长期成本高", "Monthly fees add up"),
+        label("仅限单个 AI 平台", "Single-platform only"),
+        label("长对话易卡顿丢失", "Fragile on long chats"),
+        label("侵入页面遮挡内容", "Cluttered page overlays")
+      ], "M6 6l12 12M18 6 6 18");
+      const polarisCard = makeCard("polaris", "Polaris Pro", [
+        label("一次买断，绝无续费", "One-time buy, no renewals"),
+        label("支持 11 个主流平台", "Works on 11 AI platforms"),
+        label("长对话模式与无限导出", "Long-chat & unlimited export"),
+        label("原生侧栏，数据纯本地", "Native sidepanel, 100% local")
+      ], "M5 12.5 9.5 17 19 7.5", polarisHead);
+      versusCards.append(otherCard, polarisCard);
+
+      proCard.append(versusCards, proError);
+    };
     const choice = element("div", "onboarding-platform-choice");
     choice.hidden = true;
     const picker = createPlatformPicker({ document, chrome, locale, selection: choiceSelection, onChange(selection) {
@@ -375,9 +444,8 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
     const choiceError = element("p", "platform-choice-error"); choiceError.setAttribute("role", "alert"); choiceError.hidden = true;
     const upgrade = element("button", "billing-link onboarding-platform-upgrade", label("Get Pro · 使用全部平台", "Get Pro · Use every platform"));
     upgrade.type = "button";
-    upgrade.addEventListener("click", () => { dismiss(); platformChoice?.onUpgrade(); });
+    upgrade.addEventListener("click", () => { dismiss(); platformChoice?.onUpgrade?.(); });
     choice.append(picker.element, choiceError, upgrade);
-    if (view?.tier === "trial") choice.append(element("p", "onboarding-platform-trial", label("试用期间仍可使用全部平台，以上选择在试用结束后生效。", "Every platform stays available during your trial. These choices apply when it ends.")));
     const footer = element("footer", "onboarding-footer");
     const dots = element("div", "onboarding-dots");
     dots.setAttribute("role", "group");
@@ -392,14 +460,55 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
     const actions = element("div", "onboarding-actions");
     const skip = element("button", "onboarding-skip", t("onboarding.skip"));
     skip.type = "button";
-    skip.addEventListener("click", () => dismiss());
-    const previous = element("button", "secondary-button onboarding-previous", t("onboarding.previous"));
-    previous.type = "button";
-    previous.addEventListener("click", () => show(index - 1));
+    skip.addEventListener("click", () => {
+      if (steps[index] === "pro") show(index + 1);
+      else dismiss();
+    });
     const next = element("button", "settings-diagnostic-primary onboarding-next");
     next.type = "button";
     next.addEventListener("click", async () => {
-      if (steps[index] === "choose") {
+      if (steps[index] === "pro") {
+        if (saving) return;
+        const currentView = platformChoice?.getView() || view;
+        const formattedPrice = formatPrice(currentView?.price);
+        const pendingOrder = currentView?.hasPurchase && !["failed", "canceled"].includes(currentView.purchaseStatus);
+        if (platformChoice?.checkoutInline && (pendingOrder || formattedPrice)) {
+          saving = true;
+          proError.hidden = true;
+          for (const button of currentDialog.querySelectorAll("button")) button.disabled = true;
+          next.textContent = label("正在打开付款页…", "Opening checkout…");
+          try {
+            const result = await platformChoice.checkoutInline();
+            if (result?.pro || result?.polling || result?.openedUpgrade) { saving = false; dismiss(); return; }
+          } catch (failure) {
+            proError.textContent = failure?.message === "price_changed"
+              ? label("价格已更新，请确认当前金额后重试。", "Price updated. Review the current amount and retry.")
+              : label("暂时无法打开付款页，请检查网络后重试。", "Could not open checkout. Check your connection and retry.");
+            proError.hidden = false;
+          } finally {
+            saving = false;
+            if (!closed) {
+              for (const button of currentDialog.querySelectorAll("button")) button.disabled = false;
+              const updatedView = platformChoice?.getView() || view;
+              const updatedPrice = formatPrice(updatedView?.price);
+              const updatedPending = updatedView?.hasPurchase && !["failed", "canceled"].includes(updatedView.purchaseStatus);
+              next.textContent = updatedPending
+                ? (updatedView.purchaseStatus === "paid" ? label("重试激活 Pro", "Retry Pro activation") : label("继续完成付款", "Continue to checkout"))
+                : updatedPrice
+                  ? label(`以 ${updatedPrice} 买断 · 立即解锁`, `Get lifetime Pro · ${updatedPrice}`)
+                  : label("了解 Polaris Pro", "Explore Polaris Pro");
+            }
+          }
+          return;
+        }
+        dismiss();
+        if (pendingOrder || formattedPrice) {
+          if (platformChoice?.onCheckout) platformChoice.onCheckout();
+          else platformChoice?.onUpgrade?.();
+        } else {
+          platformChoice?.onUpgrade?.();
+        }
+      } else if (steps[index] === "choose") {
         if (saving || choiceSelection.length !== 2) return;
         saving = true;
         for (const button of currentDialog.querySelectorAll("button")) button.disabled = true;
@@ -418,9 +527,9 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
       } else if (index === steps.length - 1) dismiss();
       else show(index + 1);
     });
-    actions.append(skip, previous, next);
+    actions.append(skip, next);
     footer.append(dots, actions);
-    currentDialog.append(header, figure, card, choice, footer);
+    currentDialog.append(header, figure, card, proCard, choice, footer);
 
     function show(nextIndex) {
       if (saving || nextIndex < 0 || nextIndex >= steps.length) return;
@@ -428,12 +537,32 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
       index = nextIndex;
       const key = steps[index];
       const choosing = key === "choose";
+      const showingPro = key === "pro";
+      const customStep = choosing || showingPro;
       picker.count.hidden = !choosing;
-      eyebrow.textContent = t("onboarding.eyebrow", { step: index + 1, count: steps.length });
-      title.textContent = choosing ? label("选择你的两个常用平台", "Choose your two go-to platforms") : t(`onboarding.${key}.title`);
-      body.textContent = choosing ? label("Free 可同时使用两个平台，之后可从顶部图标随时更换。Pro 可使用全部平台。", "Free includes two platforms at a time. Change them anytime from the top platform icon. Pro includes every platform.") : t(`onboarding.${key}.body`);
+      eyebrow.textContent = showingPro
+        ? "Polaris Pro"
+        : choosing
+          ? label("免费平台", "Free platforms")
+          : t("onboarding.eyebrow");
+      eyebrow.classList.toggle("polaris-wordmark", showingPro);
+      const currentView = platformChoice?.getView() || view;
+      const formattedPrice = formatPrice(currentView?.price);
+      const pendingOrder = currentView?.hasPurchase && !["failed", "canceled"].includes(currentView.purchaseStatus);
+      title.textContent = choosing
+        ? label("选择你的两个常用平台", "Choose your two go-to platforms")
+        : showingPro
+          ? label("解锁完整 Polaris Pro", "Unlock full Polaris Pro")
+          : t(`onboarding.${key}.title`);
+      body.textContent = choosing
+        ? label("Free 可同时使用两个平台，之后可从顶部图标随时更换。Pro 可使用全部平台。", "Free includes two platforms at a time. Change them anytime from the top platform icon. Pro includes every platform.")
+        : showingPro
+          ? label("一次买断永久使用，无订阅续费，最多激活 3 个浏览器。", "One-time purchase for lifetime access, no renewals, up to 3 browsers.")
+          : t(`onboarding.${key}.body`);
+      if (showingPro) renderProCard();
+      proCard.hidden = !showingPro;
       choice.hidden = !choosing;
-      figure.hidden = choosing;
+      figure.hidden = customStep;
       currentDialog.dataset.step = key;
       currentDialog.dataset.direction = direction;
       [...dots.children].forEach((dot, dotIndex) => {
@@ -441,16 +570,33 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
         else dot.removeAttribute("aria-current");
       });
       skip.hidden = index === steps.length - 1 && !choosing;
-      skip.textContent = choosing ? label("稍后选择", "Choose later") : t("onboarding.skip");
+      skip.textContent = choosing
+        ? label("稍后选择", "Choose later")
+        : showingPro
+          ? label("继续免费使用", "Continue free")
+          : t("onboarding.skip");
       previous.hidden = index === 0;
-      next.textContent = choosing ? label("使用这两个平台", "Use these two platforms") : index === steps.length - 1 ? t("onboarding.finish") : t("onboarding.next");
+      next.className = "settings-diagnostic-primary onboarding-next";
+      next.textContent = choosing
+        ? label("使用这两个平台", "Use these two platforms")
+        : showingPro
+          ? (pendingOrder
+            ? (currentView.purchaseStatus === "paid" ? label("重试激活 Pro", "Retry Pro activation") : label("继续完成付款", "Continue to checkout"))
+            : formattedPrice
+              ? label(`以 ${formattedPrice} 买断 · 立即解锁`, `Get lifetime Pro · ${formattedPrice}`)
+              : label("了解 Polaris Pro", "Explore Polaris Pro"))
+          : index === steps.length - 1
+            ? t("onboarding.finish")
+            : t("onboarding.next");
       next.disabled = choosing && choiceSelection.length !== 2;
       activeDemo?.stop();
-      if (choosing) figure.replaceChildren();
-      activeDemo = choosing ? null : createDemo(figure, key);
-      card.classList.remove("is-entering");
+      if (customStep) figure.replaceChildren();
+      activeDemo = customStep ? null : createDemo(figure, key);
+      const activePanel = showingPro ? proCard : choosing ? choice : figure;
+      for (const panel of [card, figure, proCard, choice]) panel.classList.remove("is-entering");
       void card.offsetWidth;
       card.classList.add("is-entering");
+      activePanel.classList.add("is-entering");
     }
 
     currentDialog.addEventListener("keydown", (event) => {

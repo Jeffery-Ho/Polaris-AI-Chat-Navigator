@@ -62,8 +62,13 @@ export async function launch({ browser, profile, out, packagePath, fixturePage, 
       "polaris-onboarding-version":1, "polaris-release-notice-version":manifest.version,
       "polaris-billing-v1":{
         installationId:"offline-fixture", installationToken:"offline-fixture-installation-token",
-        apiOrigin:"https://license.polaris-ai.work/*", trialEndsAt:Date.now() + (tier === "free" ? -1 : 86400000),
-        platforms:["chatgpt","gemini"]
+        apiOrigin:"https://license.polaris-ai.work/*", trialEndsAt:0,
+        platforms:["chatgpt","gemini"],
+        ...(tier === "pro" ? {
+          activationToken:"offline-fixture-activation-token",
+          entitlement:{status:"active"},
+          offlineUntil:Date.now() + 86400000
+        } : {})
       }
     };
     const stored = await cdp.call("Runtime.evaluate",{expression:"chrome.storage.local.set(" + JSON.stringify(fixtureState) + ")",awaitPromise:true},setup);

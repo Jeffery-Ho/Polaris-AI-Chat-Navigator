@@ -32,7 +32,7 @@ test('the localized settings card opens the existing paywall without starting ch
   try{
    const entry=mountEntry(f);const action=entry.querySelector('button');
    assert.equal(entry.hidden,false);
-   assert.equal(entry.querySelector('.settings-pro-status').hidden,tier!=='trial');
+   assert.equal(entry.querySelector('.settings-pro-status').hidden,true);
    assert.equal(entry.querySelector('img').src,'https://extension.test/icons/pro-entry-star.svg');
    assert.equal(entry.querySelector('img').alt,'');
    assert.doesNotMatch(entry.textContent,/7\.99|19\.99/);
@@ -205,43 +205,10 @@ test('plan selector switches visible cards without starting checkout', async () 
  } finally { f.dom.window.close(); }
 });
 
-test('trial banner uses server clock offset and updates without resetting plan focus', async t => {
- let now = 1800000000000;
- t.mock.method(Date, 'now', () => now);
- const offset = 3600000;
- const trialEndsAt = now + offset + (2 * 1440 + 3 * 60 + 4) * 60000;
- const f = await fixture({locale:'en', viewOverrides:{clockOffset:offset, trialEndsAt}});
- try {
-  f.billing.open();
-  const d = f.w.document;
-  const banner = d.querySelector('.billing-trial');
-  assert.equal(d.querySelector('.billing-header').nextElementSibling, banner);
-  assert.match(banner.querySelector('[role=timer]').getAttribute('aria-label'), /2 days, 3 hours, 4 minutes/);
-  assert.match(d.querySelector('.billing-trial-details').textContent, /No automatic charge/);
-  const choice = d.querySelector('input[name="billing-plan"][value="free"]');
-  choice.click(); choice.focus();
-  now += 60000;
-  f.w.dispatchEvent(new f.w.Event('focus')); await tick();
-  assert.match(banner.querySelector('[role=timer]').getAttribute('aria-label'), /2 days, 3 hours, 3 minutes/);
-  assert.equal(d.activeElement, choice);
-  assert.equal(d.querySelector('.billing-plan-free').hidden, false);
-  now = trialEndsAt - offset;
-  f.w.dispatchEvent(new f.w.Event('focus')); await tick();
-  assert.equal(banner.hidden, true);
-  assert.equal(d.querySelector('.billing-trial-details').hidden, true);
-  assert.equal(f.requests.some(r => r.action === 'checkout'), false);
- } finally { f.dom.window.close(); }
-});
-
-test('trial banner is absent for Free, Pro and license forms; expired or invalid deadlines stay hidden', async () => {
- for (const tier of ['free','pro']) {
+test('trial banner is absent across all tiers and license forms', async () => {
+ for (const tier of ['free','pro','trial']) {
   const f = await fixture({tier});
   try { f.billing.open(); assert.equal(f.w.document.querySelector('.billing-trial'),null); }
-  finally { f.dom.window.close(); }
- }
- for (const trialEndsAt of [Date.now()-1,'invalid']) {
-  const f = await fixture({viewOverrides:{trialEndsAt}});
-  try { f.billing.open(); assert.equal(f.w.document.querySelector('.billing-trial').hidden,true); }
   finally { f.dom.window.close(); }
  }
  const f = await fixture();
@@ -275,16 +242,37 @@ test('replacing a free platform requires an explicit choice and successful save 
  }finally{f.dom.window.close()}
 });
 
-test('platform screens return to reading with Back or Escape, and Pro remains an explicit action',async()=>{
+test('platform screens return to reading with Back or Escape, and Pro offers direct checkout plus details',async()=>{
  for(const locale of ['zh','en']){
   const f=await fixture({tier:'free',locale,viewOverrides:{platforms:['chatgpt','kimi'],needsPlatformChoice:false}});
   try{
    f.billing.open('platforms');f.billing.back();assert.equal(f.w.document.querySelector('.billing-page'),null);
-   f.billing.open('platform-access',{platform:'gemini'});f.w.document.querySelector('.billing-body .secondary-button').click();
+   f.billing.open('platform-access',{platform:'gemini'});
+   f.w.document.querySelector('.billing-body .billing-link').click();
    assert.equal(f.w.document.querySelector('.billing-page').dataset.screen,'upgrade');assert.equal(f.requests.some(r=>r.action==='checkout'),false);
+   f.billing.open('platform-access',{platform:'gemini'});
+   f.w.document.querySelector('.billing-body .settings-diagnostic-primary').click();await tick();
+   assert.equal(f.requests.filter(r=>r.action==='checkout').length,1);
    f.billing.close();f.billing.open('replace-platform',{platform:'gemini'});f.w.document.querySelector('input').click();f.click(locale==='zh'?'取消':'Cancel');assert.equal(f.requests.some(r=>r.action==='platforms'),false);
   }finally{f.dom.window.close()}
  }
+});
+
+test('startCheckout triggers checkout directly when priced and falls back to upgrade when unpriced',async()=>{
+ const priced=await fixture({tier:'trial'});
+ try{
+  assert.equal(priced.billing.formatPrice(),'$7.99');
+  priced.billing.startCheckout();await tick();
+  assert.equal(priced.requests.filter(r=>r.action==='checkout').length,1);
+  assert.equal(priced.w.document.querySelector('.billing-page').dataset.screen,'upgrade');
+ }finally{priced.dom.window.close()}
+ const unpriced=await fixture({tier:'trial',viewOverrides:{price:null}});
+ try{
+  assert.equal(unpriced.billing.formatPrice(),'');
+  unpriced.billing.startCheckout();await tick();
+  assert.equal(unpriced.requests.some(r=>r.action==='checkout'),false);
+  assert.equal(unpriced.w.document.querySelector('.billing-page').dataset.screen,'upgrade');
+ }finally{unpriced.dom.window.close()}
 });
 
 test('license activation celebrates once with confetti and concise copy',async()=>{
@@ -308,9 +296,9 @@ test('pro owners see the closing card first without the purchase heading copy',a
   assert.ok(body.querySelector('.billing-closing').contains([...body.querySelectorAll('button')].find(b=>b.textContent==='Deactivate this browser')))}finally{f.dom.window.close()}
 });
 
-test('pro owners do not see redeem or trial guidance on the upgrade page',async()=>{
- for(const tier of ['pro','trial']){const f=await fixture({tier,locale:'en'});try{f.billing.open();const page=f.w.document.querySelector('.billing-page');const labels=[...page.querySelectorAll('button')].map(b=>b.textContent);const questions=[...page.querySelectorAll('summary')].map(n=>n.textContent);
-  assert.equal(labels.includes('Already have a license?'),tier!=='pro',tier);assert.ok(labels.includes('Recover your license'),tier);assert.equal(questions.includes('What happens after my trial?'),tier!=='pro',tier);assert.ok(questions.includes('How many browsers can I activate?'),tier)}finally{f.dom.window.close()}}
+test('pro owners do not see redeem on the upgrade page and trial guidance is removed',async()=>{
+ for(const tier of ['pro','free']){const f=await fixture({tier,locale:'en'});try{f.billing.open();const page=f.w.document.querySelector('.billing-page');const labels=[...page.querySelectorAll('button')].map(b=>b.textContent);const questions=[...page.querySelectorAll('summary')].map(n=>n.textContent);
+  assert.equal(labels.includes('Already have a license?'),tier!=='pro',tier);assert.ok(labels.includes('Recover your license'),tier);assert.equal(questions.includes('What happens after my trial?'),false,tier);assert.ok(questions.includes('How many browsers can I activate?'),tier)}finally{f.dom.window.close()}}
 });
 
 async function slotFixture({tier='trial',view={},handle}={}){
@@ -398,6 +386,9 @@ test('the feature comparison matches the website plans in both languages',async(
   try{f.billing.open();const table=f.w.document.querySelector('.billing-comparison');
    assert.deepEqual([...table.querySelectorAll('tbody th')].map(n=>n.textContent),rows);
    assert.deepEqual([...table.querySelectorAll('tbody tr:last-child td')].map(n=>n.textContent),locale==='zh'?['无需激活','最多 3 个']:['No activation','Up to 3']);
+   assert.equal(f.w.document.querySelectorAll('.billing-versus-card').length,2);
+   assert.equal(f.w.document.querySelectorAll('.billing-versus-card.is-other .billing-versus-item').length,4);
+   assert.equal(f.w.document.querySelectorAll('.billing-versus-card.is-polaris .billing-versus-item').length,4);
   }finally{f.dom.window.close()}
  }
 });

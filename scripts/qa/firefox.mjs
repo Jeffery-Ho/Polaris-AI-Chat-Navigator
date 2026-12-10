@@ -25,14 +25,27 @@ async function fixtureProxy(profile, fixtureURL, fixturePage) {
     "-subj", "/CN=Polaris local fixtures", "-keyout", pem, "-out", cert], { stdio: "ignore" });
   const deny = (_, res) => { res.writeHead(403); res.end(); };
   const billingHost = "license.polaris-ai.work";
-  const trialEndsAt = Date.now() + 86400000;
   const pages = http.createServer((req, res) => {
     if (req.headers.host === billingHost) {
       const pathname = new URL(req.url, "https://" + billingHost).pathname;
-      if (!["/api/trial/start", "/api/plans"].includes(pathname)) return deny(req,res);
-      res.writeHead(200, {"content-type":"application/json"});
-      res.end(JSON.stringify({serverTime:Date.now(),trialEndsAt,plans:[{id:"pro",billing:"one_time",currency:"usd",amount:799}]}));
-      return;
+      if (["/api/trial/start", "/api/plans"].includes(pathname)) {
+        res.writeHead(200, {"content-type":"application/json"});
+        res.end(JSON.stringify({serverTime:Date.now(),trialEndsAt:0,plans:[{id:"pro",billing:"one_time",currency:"usd",amount:799}]}));
+        return;
+      }
+      if (["/api/licenses/redeem", "/api/licenses/validate"].includes(pathname)) {
+        res.writeHead(200, {"content-type":"application/json"});
+        res.end(JSON.stringify({
+          valid:true, serverTime:Date.now(),
+          activationToken:"offline-fixture-activation-token",
+          entitlement:{status:"active"},
+          offlineUntil:Date.now() + 86400000,
+          activationId:"offline-fixture-activation",
+          activations:[]
+        }));
+        return;
+      }
+      return deny(req,res);
     }
     const session = key && ["A", "B"].find(s => fixtureURL(key, s) === "https://" + req.headers.host + req.url);
     if (!session) return deny(req, res);
@@ -58,7 +71,7 @@ async function fixtureProxy(profile, fixtureURL, fixturePage) {
   } };
 }
 
-export async function launch({ profile, out, packagePath, fixturePage, fixtureURL, until }) {
+export async function launch({ profile, out, packagePath, fixturePage, fixtureURL, until, tier }) {
   const proxy = await fixtureProxy(profile, fixtureURL, fixturePage);
   const reservation = net.createServer();
   const port = await listen(reservation);
@@ -130,6 +143,24 @@ export async function launch({ profile, out, packagePath, fixturePage, fixtureUR
         const actor = extension.currentWindowGlobal.getActor("MarionetteCommands");
         return actor.executeScript(arguments[0], [], {});
       `, ["return (" + fn.toString() + ")(" + (JSON.stringify(arg) ?? "") + ");"]);
+    }
+    if (tier === "pro") {
+      await setContext("chrome");
+      await until(async () => {
+        await execute("return window.SidebarController.show(arguments[0]);", [sidebarId]);
+        return true;
+      }, "Firefox 原生侧栏初始化超时");
+      await until(() => panel(() => !!document.body), "Firefox 原生侧栏没有挂载");
+      await panel(() => {
+        window.__polarisQaRedeem = null;
+        chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "redeem", licenseKey: "POLARIS-OFFLINE-FIXTURE" })
+          .then(response => { window.__polarisQaRedeem = response || { ok: false }; })
+          .catch(error => { window.__polarisQaRedeem = { ok: false, error: String(error) }; });
+      });
+      const redeemed = await until(() => panel(() => window.__polarisQaRedeem), "Firefox 离线 Pro 激活超时");
+      if (!redeemed?.ok || redeemed?.view?.tier !== "pro") {
+        throw Error("Firefox 离线 Pro 激活失败: " + JSON.stringify(redeemed));
+      }
     }
     return {
       version:result.capabilities.browserVersion, downloadDir,

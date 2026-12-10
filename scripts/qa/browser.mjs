@@ -218,7 +218,7 @@ try {
       await rm(freeProfile,{recursive:true,force:true});
     }
   }
-  runner = await module.launch({...args,profile,tier:"trial"});
+  runner = await module.launch({...args,profile,tier:"pro"});
   version = runner.version;
   for (const {key} of SUPPORTED_PLATFORMS) await runPlatform(key);
 } catch (error) {

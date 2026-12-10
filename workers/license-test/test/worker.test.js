@@ -20,8 +20,8 @@ const install={installationId:'installation-a',installationToken:'test-installat
 function environment(){return {DB:database(),LICENSE_HASH_SECRET:'hash-secret-only-used-by-tests-123456789',LICENSE_DELIVERY_ENCRYPTION_KEY:'encryption-key-only-used-by-tests-123456789',STRIPE_SECRET_KEY:'sk_test_fixture',STRIPE_WEBHOOK_SECRET:'whsec_fixture',STRIPE_PRICE_PRO_USD:'price_usd',STRIPE_PRICE_PRO_CNY:'price_default',PUBLIC_APP_URL:'http://127.0.0.1:4317',ALLOWED_ORIGINS:'http://127.0.0.1:4317'}}
 async function request(env,path,data,headers={}){const r=await worker.fetch(new Request(`https://test.invalid${path}`,{method:data===undefined?'GET':'POST',headers:{'Content-Type':'application/json','X-Installation-Token':install.installationToken,...headers},body:data===undefined?undefined:JSON.stringify(data)}),env);return {status:r.status,data:await r.json()}}
 
-test('trial is idempotent; another secret cannot take ownership; server returns welcome pricing',async()=>{
- const env=environment();try{const a=await request(env,'/api/trial/start',install);const b=await request(env,'/api/trial/start',install);assert.equal(a.status,200);assert.equal(a.data.trialEndsAt,b.data.trialEndsAt);assert.ok(a.data.trialEndsAt-Date.now()>6.9*86400000);
+test('installation registration is idempotent with no trial; another secret cannot take ownership; server returns lifetime pricing',async()=>{
+ const env=environment();try{const a=await request(env,'/api/trial/start',install);const b=await request(env,'/api/trial/start',install);assert.equal(a.status,200);assert.equal(a.data.trialEndsAt,0);assert.equal(b.data.trialEndsAt,0);
  assert.equal((await request(env,'/api/trial/start',{...install,installationToken:'another-secret-with-at-least-32-characters'})).status,401);
  const plans=await request(env,'/api/plans?installationId=installation-a');assert.equal(plans.data.plans[0].amount,799);assert.equal(plans.data.plans[0].maxActivations,null);
  assert.equal((await request(env,'/api/checkout/session',{planId:'arbitrary',installationId:install.installationId})).status,400);

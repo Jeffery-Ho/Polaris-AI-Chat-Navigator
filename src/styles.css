@@ -1806,6 +1806,15 @@ html.gpt-paragraph-nav--dragging * {
   outline-offset: 2px;
 }
 
+#gpt-paragraph-nav button:focus,
+#gpt-paragraph-nav button:focus-visible,
+.gpt-paragraph-nav__release-notice-overlay button:focus,
+.gpt-paragraph-nav__release-notice-overlay button:focus-visible,
+.gpt-paragraph-nav__explosion-overlay button:focus,
+.gpt-paragraph-nav__explosion-overlay button:focus-visible {
+  outline: none !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
   #gpt-paragraph-nav,
   #gpt-paragraph-nav *,

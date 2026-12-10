@@ -53,6 +53,7 @@ export function initializeSidepanel() {
       if (origin?.focus?.isConnected) origin.focus.focus({ preventScroll: true });
       else if (origin?.focus?.dataset.settingsFocus) root.querySelector(`[data-settings-focus="${origin.focus.dataset.settingsFocus}"]`)?.focus({ preventScroll: true });
       else if (origin?.focus?.classList.contains("window-platform")) root.querySelector(".window-platform")?.focus({ preventScroll: true });
+      else if (origin?.focus?.classList.contains("window-pro-button")) root.querySelector(".window-pro-button")?.focus({ preventScroll: true });
       updateScrollControls();
     }
   });
@@ -134,6 +135,8 @@ export function initializeSidepanel() {
   });
   const conversationExport = createSidepanelConversationExport({ document, locale, appName: chrome.i18n.getMessage("extName"),
     hasUnlimitedExports: () => billing.getView()?.fullAccess === true,
+    getPriceLabel: () => billing.formatPrice(),
+    onCheckout: () => billing.startCheckout(),
     onUpgrade: () => billing.open("upgrade"),
     async onQuota() {
       const result = await chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "export-quota" });
@@ -688,6 +691,19 @@ export function initializeSidepanel() {
       });
       meta.append(platform);
     }
+    const headerActions = element("div", "window-header-actions");
+    const billingView = billing.getView();
+    if (billingView?.available && billingView.tier !== "pro") {
+      const proButton = element("button", "window-pro-button");
+      proButton.type = "button";
+      const proLabel = locale === "zh" ? "升级 Pro" : "Get Pro";
+      const proTitle = locale === "zh" ? "了解并买断 Polaris Pro" : "Explore Polaris Pro";
+      proButton.textContent = proLabel;
+      proButton.setAttribute("aria-label", proTitle);
+      proButton.title = proTitle;
+      proButton.addEventListener("click", () => billing.open("upgrade"));
+      headerActions.append(proButton);
+    }
     const settingsButton = element(
       "button",
       `window-settings-button${state.activeTab === "settings" ? " is-active" : ""}`
@@ -704,7 +720,8 @@ export function initializeSidepanel() {
       if (state.activeTab === "settings") closeSettings();
       else openSettings();
     });
-    identity.append(meta, settingsButton);
+    headerActions.append(settingsButton);
+    identity.append(meta, headerActions);
     header.append(identity);
     return header;
   }
@@ -864,17 +881,30 @@ export function initializeSidepanel() {
     if (!billingAllowsPlatform(billing.getView(), snapshot.platform) && snapshot.platform && snapshot.platform !== "default") {
       const panel = element("section", "settings-section billing-settings");
       const platform = activePlatform(snapshot);
+      const billingView = billing.getView();
+      const priceLabel = billing.formatPrice();
+      const pendingOrder = billingView?.hasPurchase && !["failed", "canceled"].includes(billingView.purchaseStatus);
       panel.append(element("h2", "settings-section-title", platform
         ? (locale === "zh" ? `${platform.label} 未在你的免费平台中` : `${platform.label} isn't one of your free platforms`)
         : (locale === "zh" ? "选择免费使用的平台" : "Choose your free platforms")));
-      panel.append(element("p", "billing-copy", locale === "zh" ? "Free 可同时使用两个平台，也可以升级 Pro 使用全部平台。" : "Free includes two platforms at a time. Upgrade to Pro for every platform."));
-      const choose = element("button", "settings-diagnostic-primary billing-action", locale === "zh" ? "选择或更换平台" : "Choose or change platforms");
-      const names = (billing.getView()?.platforms || []).map(key => supportedPlatforms.find(item => item.key === key)?.label).filter(Boolean).join(", ");
+      panel.append(element("p", "billing-copy", locale === "zh"
+        ? "Free 可同时使用两个平台。一次买断 Pro 即可解锁全部平台与长对话模式，无需续费。"
+        : "Free includes two platforms at a time. Buy Pro once to unlock every platform and long conversation mode."));
+      const names = (billingView?.platforms || []).map(key => supportedPlatforms.find(item => item.key === key)?.label).filter(Boolean).join(", ");
       if (names) panel.append(element("p", "billing-copy", locale === "zh" ? `当前免费平台：${names}` : `Current free platforms: ${names}`));
-      choose.type = "button"; choose.addEventListener("click", () => billing.open(billing.getView()?.platforms?.length === 2 ? "replace-platform" : "platforms", { platform: platform?.key }));
-      const upgrade = element("button", "secondary-button billing-action", locale === "zh" ? "Get Pro · 使用全部平台" : "Get Pro · Use every platform");
-      upgrade.type = "button"; upgrade.addEventListener("click", () => billing.open());
-      panel.append(choose, upgrade); body.replaceChildren(panel); return body;
+      const upgradeLabel = pendingOrder
+        ? (billingView.purchaseStatus === "paid" ? (locale === "zh" ? "重试激活 Pro" : "Retry Pro activation") : (locale === "zh" ? "继续付款 · 解锁全部平台" : "Continue checkout · All platforms"))
+        : priceLabel
+          ? (locale === "zh" ? `以 ${priceLabel} 买断 · 解锁全部平台` : `Buy Pro (${priceLabel}) · All platforms`)
+          : (locale === "zh" ? "Get Pro · 使用全部平台" : "Get Pro · Use every platform");
+      const upgrade = element("button", "settings-diagnostic-primary billing-action", upgradeLabel);
+      upgrade.type = "button";
+      upgrade.addEventListener("click", () => (pendingOrder || priceLabel ? billing.startCheckout() : billing.open("upgrade")));
+      const choose = element("button", "secondary-button billing-action", locale === "zh" ? "选择或更换免费平台" : "Choose or change free platforms");
+      choose.type = "button"; choose.addEventListener("click", () => billing.open(billingView?.platforms?.length === 2 ? "replace-platform" : "platforms", { platform: platform?.key }));
+      const details = element("button", "billing-link", locale === "zh" ? "查看 Pro 方案详情" : "Compare Free & Pro");
+      details.type = "button"; details.addEventListener("click", () => billing.open("upgrade"));
+      panel.append(upgrade, choose, details); body.replaceChildren(panel); return body;
     }
     if (state.activeTab === "chapters") {
       const needsConversation = isLoading || snapshot.loading || snapshot.conversationLoading || snapshot.conversationStalled
@@ -1855,7 +1885,11 @@ export function initializeSidepanel() {
 
   const onboarding = createSidepanelOnboarding({ document, chrome, locale, t, platforms: supportedPlatforms,
     platformChoice: { ready: billing.ready, getView: () => billing.getView(), getCurrentPlatform: () => activePlatform(state.snapshot)?.key,
-      save: platforms => billing.selectPlatforms(platforms), onUpgrade: () => billing.open() }
+      save: platforms => billing.selectPlatforms(platforms),
+      checkoutInline: () => billing.checkoutInline(),
+      onCheckout: () => billing.startCheckout(),
+      onUpgrade: () => billing.open("upgrade"),
+      onRedeem: () => billing.open("redeem") }
   });
   const releaseNotice = createSidepanelReleaseNotice({ document, chrome, locale, t, autoShowGate: onboarding.ready.then((shown) => !shown) });
   void onboarding.ready.then((shown) => { if (!shown) void billing.initialPrompt(); });

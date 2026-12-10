@@ -83,15 +83,14 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
   function view() {
     const serverNow = now() + (data?.clockOffset || 0);
     const pro = Boolean(data?.activationToken && data?.entitlement?.status === "active" && serverNow < data.offlineUntil);
-    const available = Boolean(data?.trialEndsAt);
-    const trial = available && serverNow < data.trialEndsAt;
-    const tier = pro ? "pro" : trial ? "trial" : available ? "free" : "unavailable";
+    const available = Number.isFinite(data?.trialEndsAt);
+    const tier = pro ? "pro" : available ? "free" : "unavailable";
     const platforms = (data?.platforms || []).filter(key => platformKeys.has(key)).slice(0, 2);
     return {
       available, unavailable, tier,
-      fullAccess: pro || trial,
+      fullAccess: pro,
       clockOffset: data?.clockOffset || 0,
-      trialEndsAt: data?.trialEndsAt || null,
+      trialEndsAt: null,
       offlineUntil: pro ? data.offlineUntil : null,
       price: isRegionalPrice(data?.price) ? { ...data.price } : null,
       platforms,
@@ -140,11 +139,11 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
   async function refreshInternal() {
     lastRequest = now();
     unavailable = false;
-    if (!data.trialEndsAt) {
+    if (!Number.isFinite(data.trialEndsAt)) {
       try {
         const trial = await call("/api/trial/start", { installationId: data.installationId, installationToken: data.installationToken });
         if (Number.isFinite(trial.serverTime)) data.clockOffset = trial.serverTime - now();
-        data.trialEndsAt = trial.trialEndsAt;
+        data.trialEndsAt = Number.isFinite(trial.trialEndsAt) ? trial.trialEndsAt : 0;
       } catch { unavailable = true; }
     }
     // A catalog outage must not discard an explicit revocation response.
