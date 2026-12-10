@@ -8,6 +8,11 @@
 - If the candidate version already meets that requirement, keep it. Otherwise advance at least patch for a small fix (for example, published `1.6.10` → candidate `1.6.11`). Incrementing only the build in `version_name` does not qualify as a store update.
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 
+## 484
+- Date: 2026-12-10
+- Version: 1.9.2
+- Summary: Bump the shared store version to 1.9.2 and update offline QA scripts to activate Pro for cross-platform acceptance after trial removal.
+
 ## 483
 - Date: 2026-12-09
 - Version: 1.9.1
