@@ -4,7 +4,7 @@
   "default_locale": "en",
   "name": "__MSG_extName__",
   "version": "1.9.1",
-  "version_name": "1.9.1(478)",
+  "version_name": "1.9.1(483)",
   "description": "__MSG_extDescription__",
   "icons": {
     "16": "icons/gpt-voyager-icon-16.png",

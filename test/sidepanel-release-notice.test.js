@@ -1,12 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { JSDOM } from "jsdom";
-import { createSidepanelReleaseNotice } from "../src/sidepanel-release-notice.js";
+import { createSidepanelReleaseNotice, STORE_RATING_URLS, storeRatingUrl } from "../src/sidepanel-release-notice.js";
 
 const storageKey = "polaris-release-notice-version";
 const tipStorageKey = "polaris-release-tip-dismissed";
 
-async function boot({ lastSeen, version = "0.68.0", locale = "zh", storageError = false, writeError = false, deferredRead = false, asyncClose = false, autoShowGate, tipDismissed = false } = {}) {
+async function boot({ lastSeen, version = "0.68.0", locale = "zh", storageError = false, writeError = false, deferredRead = false, asyncClose = false, autoShowGate, tipDismissed = false, navigator, runtimeUrl = "chrome-extension://test/" } = {}) {
   const dom = new JSDOM('<body><button class="settings-release-notes">更新说明</button><main id="polaris-window"></main></body>', { pretendToBeVisual: true });
   const { window } = dom;
   window.HTMLDialogElement.prototype.showModal = function () { this.setAttribute("open", ""); };
@@ -22,7 +22,10 @@ async function boot({ lastSeen, version = "0.68.0", locale = "zh", storageError 
   let resolveRead;
   const reading = new Promise((resolve) => { resolveRead = resolve; });
   const chrome = {
-    runtime: { getManifest: () => ({ version, version_name: `${version}(275)` }) },
+    runtime: {
+      getManifest: () => ({ version, version_name: `${version}(275)` }),
+      getURL: (path = "") => `${runtimeUrl}${path}`
+    },
     storage: {
       local: {
         async get() { if (storageError) throw new Error("storage unavailable"); return deferredRead ? reading : { ...local }; },
@@ -40,11 +43,11 @@ async function boot({ lastSeen, version = "0.68.0", locale = "zh", storageError 
     "releaseNotice.dismissTip": locale === "zh" ? "关闭更新提示，以后不再显示" : "Dismiss update tip permanently",
     "releaseNotice.viewChangelog": locale === "zh" ? "查看更新日志" : "View changelog",
     "releaseNotice.feedback": "Feedback",
+    "releaseNotice.rateAction": locale === "zh" ? "给 Polaris 评分" : "Rate Polaris",
     "releaseNotice.emailAction": "Email feedback",
-    "releaseNotice.issueAction": "GitHub Issue",
-    "support.aria": "Support Polaris"
+    "releaseNotice.issueAction": "GitHub Issue"
   })[key] || key;
-  const notice = createSidepanelReleaseNotice({ document: window.document, chrome, locale, t, ...(autoShowGate ? { autoShowGate } : {}) });
+  const notice = createSidepanelReleaseNotice({ document: window.document, chrome, locale, t, ...(navigator ? { navigator } : {}), ...(autoShowGate ? { autoShowGate } : {}) });
   if (!deferredRead) await notice.ready;
   return { dom, window, notice, local, writes, listeners, completeRead: () => resolveRead(lastSeen ? { [storageKey]: lastSeen } : {}) };
 }
@@ -56,13 +59,89 @@ test("首次打开侧栏可在没有网页快照时展示内置说明，关闭�
     assert.ok(dialog);
     assert.match(dialog.textContent, /0\.68/);
     assert.doesNotMatch(dialog.textContent, /更新说明暂不可用/);
-    assert.equal(dialog.querySelector(".release-notice-support").href, "https://polaris-ai.work/entry/extension/");
+    assert.equal(dialog.querySelector(".release-notice-support"), null);
+    const rate = dialog.querySelector(".release-notice-rate");
+    const email = dialog.querySelector(".release-notice-email");
+    const issue = dialog.querySelector(".release-notice-issue");
+    assert.equal(rate.href, STORE_RATING_URLS.chrome);
+    assert.equal(rate.getAttribute("aria-label"), "给 Polaris 评分");
+    assert.equal(rate.title, "给 Polaris 评分");
+    assert.equal(rate.textContent, "");
+    assert.ok(rate.querySelector("svg path"));
+    assert.equal(email.href, "mailto:jefferyho.build@gmail.com");
+    assert.equal(email.target, "");
+    assert.equal(email.getAttribute("aria-label"), "Email feedback");
+    assert.equal(email.title, "Email feedback");
+    assert.equal(email.textContent, "");
+    assert.ok(email.querySelector("svg.is-stroke path"));
+    assert.equal(issue.href, "https://github.com/Jeffery-Ho/Polaris-AI-Chat-Navigator/issues");
+    assert.equal(issue.getAttribute("aria-label"), "GitHub Issue");
+    assert.equal(issue.title, "GitHub Issue");
+    assert.equal(issue.textContent, "");
+    assert.ok(issue.querySelector("svg path"));
+    const actionChildren = [...dialog.querySelector(".release-notice-actions").children];
+    assert.equal(actionChildren[0], dialog.querySelector(".release-notice-acknowledge"));
+    assert.deepEqual(actionChildren.slice(1), [rate, email, issue]);
     assert.equal(s.writes.length, 0);
     dialog.querySelector(".release-notice-acknowledge").click();
     await Promise.resolve();
     assert.equal(s.window.document.querySelector("dialog[open]"), null);
     assert.deepEqual(s.writes, [{ [storageKey]: "0.68.0" }]);
   } finally { s.dom.window.close(); }
+});
+
+test("评分入口按当前浏览器跳转到对应商店评价链接", async () => {
+  assert.equal(
+    storeRatingUrl({ userAgentData: { brands: [{ brand: "Microsoft Edge" }] }, userAgent: "Mozilla/5.0 Chrome/135.0" }),
+    STORE_RATING_URLS.edge
+  );
+  assert.equal(
+    storeRatingUrl({ userAgent: "Mozilla/5.0 AppleWebKit/537.36 Chrome/135.0.0.0 Safari/537.36 Edg/135.0.0.0" }),
+    STORE_RATING_URLS.edge
+  );
+  assert.equal(
+    storeRatingUrl({ userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:140.0) Gecko/20100101 Firefox/140.0" }),
+    STORE_RATING_URLS.firefox
+  );
+  assert.equal(
+    storeRatingUrl({ userAgent: "Mozilla/5.0" }, { getURL: () => "moz-extension://uuid/" }),
+    STORE_RATING_URLS.firefox
+  );
+  assert.equal(
+    storeRatingUrl({ userAgent: "Mozilla/5.0 Chrome/135.0 Edg/135.0" }, { getURL: () => "moz-extension://uuid/" }),
+    STORE_RATING_URLS.firefox
+  );
+  assert.equal(
+    storeRatingUrl({ userAgent: "Mozilla/5.0 Chrome/135.0" }, { getURL() { throw new Error("context invalidated"); } }),
+    STORE_RATING_URLS.chrome
+  );
+  assert.equal(
+    storeRatingUrl(null, null),
+    STORE_RATING_URLS.chrome
+  );
+  assert.equal(
+    storeRatingUrl({ userAgentData: { brands: [{ brand: "Google Chrome" }] }, userAgent: "Mozilla/5.0 Chrome/135.0" }),
+    STORE_RATING_URLS.chrome
+  );
+  assert.equal(
+    storeRatingUrl({ userAgentData: { brands: [{ brand: "Arc" }, { brand: "Chromium" }] }, userAgent: "Mozilla/5.0 Chrome/135.0" }),
+    STORE_RATING_URLS.chrome
+  );
+
+  for (const [nav, runtimeUrl, expected] of [
+    [{ userAgent: "Mozilla/5.0 Chrome/135.0 Edg/135.0" }, "chrome-extension://edge/", STORE_RATING_URLS.edge],
+    [{ userAgent: "Mozilla/5.0 Gecko/20100101 Firefox/140.0" }, "moz-extension://ff/", STORE_RATING_URLS.firefox],
+    [{ userAgent: "Mozilla/5.0 Chrome/135.0 Safari/537.36" }, "chrome-extension://chrome/", STORE_RATING_URLS.chrome]
+  ]) {
+    const s = await boot({ locale: "en", navigator: nav, runtimeUrl });
+    try {
+      const rate = s.window.document.querySelector("dialog[open] .release-notice-rate");
+      assert.equal(rate.href, expected);
+      assert.equal(rate.getAttribute("aria-label"), "Rate Polaris");
+      assert.equal(rate.target, "_blank");
+      assert.equal(rate.rel, "noreferrer");
+    } finally { s.dom.window.close(); }
+  }
 });
 
 test("缺失版本说明时，自动弹窗与手动回看均展示对应语言的修复文案", async () => {

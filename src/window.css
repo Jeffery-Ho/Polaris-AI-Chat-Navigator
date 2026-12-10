@@ -1489,14 +1489,44 @@ button { color: inherit; }
   margin-top: 20px;
 }
 .release-notice-acknowledge {
-  order: -1;
   flex: 1 0 100%;
   width: 100%;
   min-height: 40px;
 }
-.release-notice-support { display: grid; place-items: center; width: 28px; height: 28px; color: #dc2626; }
-.release-notice-support:hover { color: #b91c1c; }
-.release-notice-support svg { width: 18px; height: 18px; fill: currentColor; }
+.release-notice-icon-link {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--polaris-radius-sm);
+  color: var(--polaris-text-secondary);
+  text-decoration: none;
+  transition: background var(--window-fast-duration) var(--polaris-ease), color var(--window-fast-duration) var(--polaris-ease);
+}
+.release-notice-icon-link:hover {
+  background: var(--polaris-bg-subtle);
+  color: var(--polaris-text);
+}
+.release-notice-icon-link svg {
+  display: block;
+  width: 18px;
+  height: 18px;
+  fill: currentColor;
+}
+.release-notice-icon-link svg.is-stroke {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.release-notice-rate {
+  color: var(--polaris-accent);
+}
+.release-notice-rate:hover {
+  background: var(--polaris-accent-subtle);
+  color: var(--polaris-accent-hover);
+}
 .release-notice-dialog a:focus-visible { outline: 2px solid var(--polaris-focus); outline-offset: 2px; }
 
 .onboarding-dialog {
@@ -1787,6 +1817,7 @@ button { color: inherit; }
   .ob-outline.is-tree .ob-outline-tree,
   .ob-tree-body.is-open,
   .ob-search.is-focus .ob-caret { animation: none; }
+  .release-notice-dialog *,
   .onboarding-dialog *,
   .platform-link { transition: none; }
 }

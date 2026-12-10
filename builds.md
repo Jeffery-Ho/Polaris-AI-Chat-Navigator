@@ -8,6 +8,31 @@
 - If the candidate version already meets that requirement, keep it. Otherwise advance at least patch for a small fix (for example, published `1.6.10` → candidate `1.6.11`). Incrementing only the build in `version_name` does not qualify as a store update.
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 
+## 483
+- Date: 2026-12-09
+- Version: 1.9.1
+- Summary: Point license email readers to the website FAQ (English /faq/, Chinese /zh/faq/) in the help section.
+
+## 482
+- Date: 2026-12-09
+- Version: 1.9.1
+- Summary: Replace the license email Discord text link with a centered icon row linking to Discord and the Polaris website.
+
+## 481
+- Date: 2026-12-09
+- Version: 1.9.1
+- Summary: Point the license email support contact to support@polaris-ai.work and add a Discord icon link, served as a PNG badge from the license Worker at /email/discord.png.
+
+## 480
+- Date: 2026-12-09
+- Version: 1.9.1
+- Summary: Redesign the production license delivery email as a rich HTML layout with a gray backdrop, white cards per language, a large title, an install link, the Polaris icon, and the license in a dashed monospace code box.
+
+## 479
+- Date: 2026-12-02
+- Version: 1.9.1
+- Summary: Replace the release notice support heart with a browser-aware store rating icon link and convert Email feedback and GitHub Issue links into icon buttons.
+
 ## 478
 - Date: 2026-12-02
 - Version: 1.9.1

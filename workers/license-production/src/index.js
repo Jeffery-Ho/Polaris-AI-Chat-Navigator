@@ -244,6 +244,9 @@ async function grantLicense(env, req) {
 async function route(req, env) {
   const url = new URL(req.url);
   const path = url.pathname;
+  if (path === DISCORD_ICON_PATH && req.method === "GET") {
+    return new Response(Uint8Array.from(atob(DISCORD_ICON_PNG), (char) => char.charCodeAt(0)), { headers: { "Content-Type": "image/png", "Cache-Control": "public, max-age=604800" } });
+  }
   if (path === "/health" && req.method === "GET") return json({ ok: true, env: "production", version: VERSION, billingReady: billingReady(env) });
   const routes = new Set(["/api/trial/start", "/api/plans", "/api/catalog", "/api/checkout/session", "/api/checkout/web-session", "/api/web-purchases/claim", "/api/stripe/webhook", "/api/licenses/claim", "/api/licenses/redeem", "/api/licenses/validate", "/api/licenses/recover", "/api/licenses/deactivate", "/api/licenses/release", "/api/admin/grant-license"]);
   if (!routes.has(path) && !/^\/api\/purchases\/[^/]+\/status$/.test(path)) throw new ApiError(404, "not_found");
@@ -414,14 +417,23 @@ async function route(req, env) {
   throw new ApiError(404, "not_found");
 }
 
-const SUPPORT_EMAIL = "jefferyho.build@gmail.com";
+const SUPPORT_EMAIL = "support@polaris-ai.work";
 const ISSUES_URL = "https://github.com/Jeffery-Ho/Polaris-AI-Chat-Navigator/issues";
 const WEBSITE_URL = "https://polaris-ai.work/";
+
+const ICON_URL = "https://polaris-ai.work/icons/polaris-icon-96.png";
+const DISCORD_URL = "https://discord.gg/cdrM7Xqmzh";
+const DISCORD_ICON_PATH = "/email/discord.png";
+const DISCORD_ICON_URL = `https://license.polaris-ai.work${DISCORD_ICON_PATH}`;
+// 96x96 Discord badge served for the license email: mail clients drop SVG and data: images.
+const DISCORD_ICON_PNG = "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";
 
 // Bilingual (English, then Simplified Chinese) because buyers come from both store listings.
 const EMAIL_SECTIONS = [
   {
+    title: "Polaris Pro license",
     heading: "Thanks for getting Polaris Pro.",
+    intro: [" If you have not installed Polaris yet, ", "get it here", ". Once it is installed, activate Pro with the license below:"],
     license: "Your license",
     activate: "Activate it",
     steps: ["Open the Polaris side panel and go to Settings → Pro and license.", "Choose “Already have a license?” and paste the license above."],
@@ -429,11 +441,17 @@ const EMAIL_SECTIONS = [
     about: "What you get",
     aboutText: "Polaris turns long AI chats into a table of contents and an outline you can jump through. Pro unlocks every supported platform and long conversation mode, which keeps earlier messages in the table of contents. Conversations stay on your device and are never uploaded.",
     help: "Questions or feedback",
+    faq: ["Most questions about activation, devices and features are answered in the ", "FAQ", " on our website."],
+    faqUrl: `${WEBSITE_URL}faq/`,
     helpText: `Email ${SUPPORT_EMAIL} or open an issue at ${ISSUES_URL}. Include your checkout email; there is no need to send the full license.`,
+    discord: "Join the Polaris community on Discord",
+    website: "Polaris website",
     keep: "Keep this email. If you lose it, choose “Recover your license” in Polaris with your checkout email."
   },
   {
+    title: "Polaris Pro 许可证",
     heading: "感谢购买 Polaris Pro。",
+    intro: ["如果你尚未安装 Polaris，可以", "点击这里进行安装", "。安装完成后，使用下方许可证激活 Pro："],
     license: "你的许可证",
     activate: "如何激活",
     steps: ["打开 Polaris 侧边栏，进入「设置 → Pro 与许可」。", "选择「已有许可证？」，粘贴上方的许可证。"],
@@ -441,7 +459,11 @@ const EMAIL_SECTIONS = [
     about: "Pro 包含什么",
     aboutText: "Polaris 把长篇 AI 对话整理成可跳转的目录和大纲。Pro 解锁全部支持的平台与长对话模式，目录会保留更早的消息。对话只留在本机，不会上传。",
     help: "问题与反馈",
+    faq: ["激活、设备与功能相关的常见问题，可先到官网", "常见问题（FAQ）", "了解。"],
+    faqUrl: `${WEBSITE_URL}zh/faq/`,
     helpText: `发送邮件至 ${SUPPORT_EMAIL}，或在 ${ISSUES_URL} 提交 issue。请附上购买邮箱，无需发送完整许可证。`,
+    discord: "加入 Polaris Discord 社区",
+    website: "Polaris 官网",
     keep: "请保留这封邮件。如果遗失，可在 Polaris 中选择「找回许可证」，用购买邮箱找回。"
   }
 ];
@@ -449,35 +471,58 @@ const EMAIL_SECTIONS = [
 export function licenseEmail(key) {
   const text = EMAIL_SECTIONS.map((copy) => [
     copy.heading,
+    `${copy.intro[0].trimStart()}${copy.intro[1]} (${WEBSITE_URL})${copy.intro[2]}`,
     `${copy.license}: ${key}`,
     `${copy.activate}\n${copy.steps.map((step, index) => `${index + 1}. ${step}`).join("\n")}\n${copy.limit}`,
     `${copy.about}\n${copy.aboutText}`,
-    `${copy.help}\n${copy.helpText}`,
+    `${copy.help}\n${copy.faq[0]}${copy.faq[1]} (${copy.faqUrl})${copy.faq[2]}\n${copy.helpText}\n${copy.discord}: ${DISCORD_URL}`,
     copy.keep
   ].join("\n\n")).join("\n\n— — —\n\n") + `\n\n${WEBSITE_URL}\n`;
   const escape = (value) => value.replace(/[&<>"]/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[char]);
+  const ink = "#1f2a44", body = "#4a5468", muted = "#7a8294", accent = "#1a6cf0";
+  const a = (href, label) => `<a href="${href}" style="color:${accent};text-decoration:underline">${label}</a>`;
   const link = (value) => escape(value)
-    .replace(escape(SUPPORT_EMAIL), `<a href="mailto:${SUPPORT_EMAIL}" style="color:#a04c2f">${SUPPORT_EMAIL}</a>`)
-    .replace(escape(ISSUES_URL), `<a href="${ISSUES_URL}" style="color:#a04c2f">GitHub</a>`);
-  const h2 = (value) => `<h2 style="margin:24px 0 8px;font-size:15px;color:#2a2724">${escape(value)}</h2>`;
-  const p = (value, extra = "") => `<p style="margin:0 0 12px;font-size:14px;line-height:1.7;color:#57534c${extra}">${value}</p>`;
-  const section = (copy) => `
-    <h1 style="margin:0 0 20px;font-family:Georgia,serif;font-size:22px;color:#2a2724">${escape(copy.heading)}</h1>
-    ${h2(copy.license)}
-    <p style="margin:0 0 12px;padding:12px 14px;border-radius:10px;background:#f4f3f0;font-family:ui-monospace,Menlo,monospace;font-size:13px;word-break:break-all;color:#2a2724">${escape(key)}</p>
-    ${h2(copy.activate)}
-    <ol style="margin:0 0 12px;padding-left:20px;font-size:14px;line-height:1.7;color:#57534c">${copy.steps.map((step) => `<li>${escape(step)}</li>`).join("")}</ol>
-    ${p(escape(copy.limit))}
-    ${h2(copy.about)}
-    ${p(escape(copy.aboutText))}
-    ${h2(copy.help)}
-    ${p(link(copy.helpText))}
-    ${p(escape(copy.keep), ";font-size:13px;color:#77726a")}`;
-  const html = `<!doctype html><html><body style="margin:0;padding:24px;background:#fafaf8;font-family:-apple-system,'Segoe UI','PingFang SC',sans-serif">
-  <div style="max-width:560px;margin:0 auto;padding:28px;border:1px solid #e0ddd7;border-radius:16px;background:#ffffff">
-    ${EMAIL_SECTIONS.map(section).join('<hr style="margin:28px 0;border:0;border-top:1px solid #e0ddd7">')}
-    <p style="margin:28px 0 0;font-size:13px;color:#77726a"><a href="${WEBSITE_URL}" style="color:#a04c2f">polaris-ai.work</a></p>
-  </div></body></html>`;
+    .replace(escape(SUPPORT_EMAIL), a(`mailto:${SUPPORT_EMAIL}`, SUPPORT_EMAIL))
+    .replace(escape(ISSUES_URL), a(ISSUES_URL, "GitHub"));
+  const h2 = (value) => `<h2 style="margin:28px 0 8px;font-size:16px;font-weight:600;color:${ink}">${escape(value)}</h2>`;
+  const p = (value) => `<p style="margin:0 0 12px;font-size:15px;line-height:1.75;color:${body}">${value}</p>`;
+  const card = (copy) => `
+  <tr><td style="padding:0 0 24px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#ffffff;border-radius:6px">
+      <tr><td style="padding:44px 48px 40px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td valign="top">
+            <h1 style="margin:0 0 20px;font-size:30px;line-height:1.3;font-weight:500;color:${ink}">${escape(copy.title)}</h1>
+            <p style="margin:0;font-size:16px;line-height:1.9;color:${ink}">${escape(copy.heading)}${escape(copy.intro[0])}${a(WEBSITE_URL, escape(copy.intro[1]))}${escape(copy.intro[2])}</p>
+          </td>
+          <td valign="top" width="96" style="padding-left:24px"><img src="${ICON_URL}" width="96" height="96" alt="Polaris" style="display:block;border:0;border-radius:22px"></td>
+        </tr></table>
+        <div style="margin:28px 0 0;padding:22px 20px;border:1px dashed #c4c9d4;border-radius:6px;background:#f4f5f7;text-align:center;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:17px;line-height:1.6;letter-spacing:0.5px;color:${ink};word-break:break-all" aria-label="${escape(copy.license)}">${escape(key)}</div>
+        ${h2(copy.activate)}
+        <ol style="margin:0 0 12px;padding-left:22px;font-size:15px;line-height:1.75;color:${body}">${copy.steps.map((step) => `<li>${escape(step)}</li>`).join("")}</ol>
+        ${p(escape(copy.limit))}
+        ${h2(copy.about)}
+        ${p(escape(copy.aboutText))}
+        ${h2(copy.help)}
+        ${p(`${escape(copy.faq[0])}${a(copy.faqUrl, escape(copy.faq[1]))}${escape(copy.faq[2])}`)}
+        ${p(link(copy.helpText))}
+        <table role="presentation" align="center" cellpadding="0" cellspacing="0" border="0" style="margin:20px auto 0"><tr>
+          <td style="padding:0 8px"><a href="${DISCORD_URL}" title="${escape(copy.discord)}"><img src="${DISCORD_ICON_URL}" width="32" height="32" alt="Discord" style="display:block;border:0"></a></td>
+          <td style="padding:0 8px"><a href="${WEBSITE_URL}" title="${escape(copy.website)}"><img src="${ICON_URL}" width="32" height="32" alt="${escape(copy.website)}" style="display:block;border:0;border-radius:8px"></a></td>
+        </tr></table>
+      </td></tr>
+    </table>
+  </td></tr>
+  <tr><td style="padding:0 8px 36px;font-size:14px;line-height:1.8;color:${muted}">${escape(copy.keep)}</td></tr>`;
+  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f2f3f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f2f3f5"><tr><td align="center" style="padding:48px 16px">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:640px">
+      ${EMAIL_SECTIONS.map(card).join("")}
+      <tr><td align="center" style="font-size:13px;color:${muted}">${a(WEBSITE_URL, "polaris-ai.work")}</td></tr>
+    </table>
+  </td></tr></table>
+</body></html>`;
   return { text, html };
 }
 
