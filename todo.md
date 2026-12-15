@@ -21,7 +21,7 @@ Validated in 1.3.0(422), 2026-11-12: syntax checks, Chrome and Firefox productio
 - [ ] Installed-extension acceptance for 1.5.0(426) on the user's own ChatGPT and Gemini chats (not share pages): consent prompt, masked backfill hides scrolling, restores position, and Makers grow with unmounted content.
 
 - [ ] Finish installed-extension acceptance for 1.4.0(425): progressive Maker rendering, one-time sidebar alignment and a stationary website conversation. All 718 tests pass; WORK was enabled by the user, but browser state fences and native tool timeouts prevented confirming the reload from 1.3.2(424).
-- [ ] Navigate between individual search occurrences and add search scope filters.
-- [ ] Preserve paragraph anchors across reader resizing and content updates.
-- [ ] Expose mounted versus retained availability in the list without repeated failed jumps.
+- [x] Navigate between individual search occurrences and add search scope filters.
+- [x] Preserve paragraph anchors across reader resizing and content updates.
+- [x] Expose mounted versus retained availability in the list without repeated failed jumps.
 - [ ] Measure website-side CSS rendering containment separately before considering an optional optimization.

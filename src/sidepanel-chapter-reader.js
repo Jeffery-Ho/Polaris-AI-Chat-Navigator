@@ -6,7 +6,7 @@ import {
   chapterAncestors, chapterReaderVisibility, chapterTreeText
 } from "./sidepanel-chapter-state.js";
 
-export function createSidepanelChapterReader({ document: doc, locale, onLocate, onCopy, onQueryChange, onLoadChapter }) {
+export function createSidepanelChapterReader({ document: doc, locale, onLocate, onCopy, onQueryChange, onLoadChapter, isPinned = () => false, onTogglePin = () => {} }) {
   const win = doc.defaultView;
   const zh = locale === "zh";
   const label = (cn, en) => zh ? cn : en;
@@ -22,6 +22,9 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
   let virtualList = null;
   let virtualRowRenderer = null;
   let contentRevision = 0;
+  let onlyPinned = false;
+  let activeMatchKey = "";
+  let lastObservedWidth = 0;
   const loadingChapters = new Set();
   const loadedChapters = new Map();
   const root = make("div", "chapter-tree-reader");
@@ -62,12 +65,53 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
   function bullet(key) {
     return [...root.querySelectorAll(".chapter-node-dot")].find((node) => node.dataset.key === key);
   }
-  function restoreScroll() {
+  function headerBottomOffset() {
+    return doc.querySelector(".window-search-bar")?.getBoundingClientRect?.()?.bottom || 0;
+  }
+  function captureAnchor() {
+    if (!active || scrollRestorePending || !root.isConnected) return;
+    const headerBottom = headerBottomOffset();
+    const anchors = [...root.querySelectorAll("[data-anchor-key]")];
+    for (const element of anchors) {
+      const rect = element.getBoundingClientRect?.();
+      if (!rect || rect.height <= 0 || rect.bottom <= headerBottom + 1) continue;
+      state.anchor = {
+        key: element.dataset.anchorKey,
+        offset: rect.top - headerBottom,
+        ratio: Math.max(0, Math.min(1, (headerBottom - rect.top) / rect.height))
+      };
+      return;
+    }
+    state.anchor = null;
+  }
+  function findAnchorElement(key) {
+    if (!key) return null;
+    for (const node of root.querySelectorAll("[data-anchor-key]")) {
+      if (node.dataset.anchorKey === key) return node;
+    }
+    return null;
+  }
+  function restoreScroll({ useRatio = false } = {}) {
     const session = state;
     const y = session.scrollY;
+    const anchor = session.anchor ? { ...session.anchor } : null;
     scrollRestorePending = true;
     win.requestAnimationFrame(() => {
-      if (session === state && active) win.scrollTo(0, y);
+      if (session === state && active) {
+        const target = anchor ? findAnchorElement(anchor.key) : null;
+        const rect = target?.getBoundingClientRect?.();
+        if (target && rect && rect.height > 0) {
+          const headerBottom = headerBottomOffset();
+          const desiredTop = useRatio
+            ? headerBottom - anchor.ratio * rect.height
+            : headerBottom + anchor.offset;
+          const delta = rect.top - desiredTop;
+          if (Math.abs(delta) > 0.5) win.scrollTo(0, Math.max(0, win.scrollY + delta));
+          session.scrollY = win.scrollY;
+        } else {
+          win.scrollTo(0, y);
+        }
+      }
       scrollRestorePending = false;
     });
   }
@@ -142,6 +186,11 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
       await onCopy(virtualized && onLoadChapter ? (await onLoadChapter(key, "text")).text : chapterTreeText(state.nodes, key));
       if (active) showTip(label("已复制", "Copied"));
     };
+    const pinned = Boolean(isPinned(node.markerKey));
+    action(pinned ? label("取消星标", "Unpin chapter") : label("星标章节", "Pin chapter"), "M12 2.75l2.84 5.76 6.36.92-4.6 4.48 1.09 6.34L12 17.26 6.31 20.25 7.4 13.91 2.8 9.43l6.36-.92L12 2.75Z", () => {
+      onTogglePin(node.markerKey);
+      closeMenu();
+    });
     action(label("复制本章", "Copy chapter"), "M9 9h12v12H9zM5 15H3V3h12v2", () => copy(node.markerKey));
     doc.body.appendChild(menu);
     positionMenu();
@@ -149,7 +198,8 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
   }
   function paint() {
     signature = "";
-    const visibility = chapterReaderVisibility(state);
+    const pinnedSet = onlyPinned ? new Set(state.nodes.map((n) => n.markerKey).filter((k) => isPinned(k))) : null;
+    const visibility = chapterReaderVisibility(state, { onlyPinned, pinnedKeys: pinnedSet });
     const byKey = new Map(state.nodes.map((node) => [node.markerKey, node]));
     const children = [];
     if (state.focus) {
@@ -168,6 +218,7 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
     list.setAttribute("aria-label", label("章节", "Chapters"));
     function contentFor(part, node, partIndex, depth) {
       const content = make("div", "chapter-content chapter-tree-content");
+      content.dataset.anchorKey = `${node.markerKey}:p:${partIndex}`;
       content.style.setProperty("--tree-depth", Math.min(depth, 3));
       if (part.lazy) {
         content.textContent = label("正在读取内容…", "Reading content…");
@@ -208,8 +259,11 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
       if (!node || !visibility.visible.has(node.markerKey)) return;
       const item = make("li", "chapter-tree-node");
       item.dataset.key = node.markerKey;
+      item.dataset.anchorKey = node.markerKey;
       item.style.setProperty("--tree-depth", Math.min(depth, 3));
       const row = make("div", "chapter-node-row");
+      if (isPinned(node.markerKey)) row.classList.add("is-pinned");
+      if (activeMatchKey && activeMatchKey === node.markerKey) row.classList.add("is-search-current");
       if (hoveredKey === node.markerKey) row.classList.add("is-controls-visible");
       row.addEventListener("pointerleave", () => {
         if (hoveredKey === node.markerKey) hoveredKey = "";
@@ -261,6 +315,11 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
       if (hasContents) title.setAttribute("aria-expanded", String(Boolean(showChildren)));
       else title.disabled = true;
       row.append(disclosure, dot, title);
+      if (isPinned(node.markerKey)) {
+        const star = make("span", "chapter-pin-badge", "★");
+        star.setAttribute("aria-label", label("已星标", "Pinned"));
+        row.append(star);
+      }
       item.appendChild(row);
       if (showChildren && !shallow) {
         for (const [partIndex, part] of node.contents.entries()) {
@@ -279,7 +338,7 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
       const rows = [];
       function flatten(node, depth) {
         if (!node || !visibility.visible.has(node.markerKey)) return;
-        rows.push({ key: `title:${node.markerKey}`, node, depth, signature: JSON.stringify([node.title, depth, state.expanded.has(node.markerKey), state.query, [...state.searchCollapsed]]) });
+        rows.push({ key: `title:${node.markerKey}`, node, depth, signature: JSON.stringify([node.title, depth, state.expanded.has(node.markerKey), state.query, [...state.searchCollapsed], Boolean(isPinned(node.markerKey)), activeMatchKey === node.markerKey]) });
         const expanded = state.expanded.has(node.markerKey);
         if (!expanded && !(state.query && visibility.ancestors.has(node.markerKey) && !state.searchCollapsed.has(node.markerKey))) return;
         node.contents.forEach((part, partIndex) => {
@@ -337,8 +396,22 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
     if (next) { event.preventDefault(); next.focus(); }
     if (event.key === "Tab") closeMenu();
   });
-  win.addEventListener("scroll", () => { if (active && !scrollRestorePending) state.scrollY = win.scrollY; positionMenu(); }, { passive: true });
-  win.addEventListener("resize", positionMenu);
+  win.addEventListener("scroll", () => { if (active && !scrollRestorePending) { state.scrollY = win.scrollY; captureAnchor(); } positionMenu(); }, { passive: true });
+  win.addEventListener("resize", () => {
+    positionMenu();
+    if (active && state.anchor) restoreScroll({ useRatio: true });
+  });
+  if (typeof win.ResizeObserver === "function") {
+    new win.ResizeObserver(() => {
+      const nextWidth = root.getBoundingClientRect?.().width || 0;
+      if (!active || !nextWidth || nextWidth === lastObservedWidth) {
+        if (nextWidth) lastObservedWidth = nextWidth;
+        return;
+      }
+      lastObservedWidth = nextWidth;
+      if (state.anchor) restoreScroll({ useRatio: true });
+    }).observe(root);
+  }
   doc.addEventListener("selectionchange", () => {
     if (active && pendingRender && doc.getSelection()?.isCollapsed) {
       pendingRender = false;
@@ -347,9 +420,24 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
   });
   return {
     element: root,
-    update({ conversationKey, nodes, preferredKey, query, ready, virtualized: nextVirtualized = false, contentRevision: nextRevision = 0 }) {
+    scrollToChapter(key) {
+      if (!active || !key) return;
+      if (virtualized && virtualList) {
+        virtualList.scrollToKey(`title:${key}`, { focus: true });
+        return;
+      }
+      const row = [...root.querySelectorAll(".chapter-node-title")].find((el) => el.dataset.key === key);
+      if (!row) return;
+      const headerBottom = headerBottomOffset();
+      const rect = row.getBoundingClientRect?.();
+      if (rect) win.scrollTo(0, Math.max(0, win.scrollY + rect.top - headerBottom - 12));
+      row.focus({ preventScroll: true });
+    },
+    update({ conversationKey, nodes, preferredKey, query, ready, virtualized: nextVirtualized = false, contentRevision: nextRevision = 0, onlyPinned: nextOnlyPinned = false, activeMatchKey: nextActiveMatchKey = "" }) {
       const resumed = !active || currentKey !== conversationKey;
       active = true;
+      onlyPinned = Boolean(nextOnlyPinned);
+      activeMatchKey = String(nextActiveMatchKey || "");
       if (virtualized !== nextVirtualized) { virtualList?.dispose(); virtualList = null; signature = ""; }
       virtualized = nextVirtualized;
       if (contentRevision !== nextRevision) { contentRevision = nextRevision; loadedChapters.clear(); signature = ""; }
@@ -375,7 +463,8 @@ export function createSidepanelChapterReader({ document: doc, locale, onLocate, 
         return root;
       }
       if (virtualized) nodes = nodes.map((node) => loadedChapters.has(node.markerKey) ? { ...node, contents: loadedChapters.get(node.markerKey) } : node);
-      const nextSignature = JSON.stringify([conversationKey, nodes, query, state.focus, [...state.expanded]]);
+      const pinnedKeySig = nodes.filter((node) => isPinned(node.markerKey)).map((node) => node.markerKey);
+      const nextSignature = JSON.stringify([conversationKey, nodes, query, state.focus, [...state.expanded], onlyPinned, activeMatchKey, pinnedKeySig]);
       if (nextSignature !== signature) {
         updateChapterReader(state, nodes, preferredKey);
         const selection = doc.getSelection();

@@ -1,4 +1,5 @@
 import { createConversationDownloads } from "./conversation-downloads.js";
+import { createLongChatQuota, normalizedQuotaRouteKey } from "./long-chat-quota.js";
 import { billingAllowsIndex } from "./billing-access.js";
 import { SUPPORTED_MATCHES } from "./supported-sites.js";
 import { createBillingService } from "./billing-service.js";
@@ -33,7 +34,11 @@ const conversationDownloads = createConversationDownloads({
     void chrome.runtime.sendMessage({ type: "POLARIS_EXPORT_QUOTA_CHANGED" }).catch(() => {});
   }
 });
-const handleBilling = createBillingMessageHandler({ chrome, service: billingService, conversationDownloads });
+const longChatQuota = createLongChatQuota({
+  storage: chrome.storage.local,
+  getAccess: billingService.getAccess
+});
+const handleBilling = createBillingMessageHandler({ chrome, service: billingService, conversationDownloads, longChatQuota });
 const SOURCE_WINDOW_STORAGE_KEY = "polaris-source-window-id";
 const SOURCE_TAB_STORAGE_KEY = "polaris-source-tab-id";
 
@@ -44,6 +49,7 @@ void chrome.storage.local.remove(["polaris-window-id", "polaris-window-tab-id"])
 let lastNormalWindowId = null;
 let currentTabId = null;
 let latestSnapshot = null;
+const sidepanelPorts = new Map();
 const contentInjectionPromises = new Map();
 
 function isSupportedCandidateUrl(url) {
@@ -296,9 +302,12 @@ async function sendContentMessage(tabId, message, { injectIfMissing = false } = 
 }
 
 async function forwardCommand(message) {
-  if (["search-conversation", "get-index-chapter", "read-retained-message", "resume-conversation-backfill"].includes(message.command)
+  if (["get-index-chapter", "read-retained-message", "resume-conversation-backfill"].includes(message.command)
       || (message.command === "update-config" && normalizeHistoryMode(message.patch?.historyMode) === "loaded")) {
-    if (!billingAllowsIndex(await billingService.getAccess())) return { ok: false, reason: "pro-required" };
+    const access = await billingService.getAccess();
+    const tabForQuota = await activeNormalTab();
+    const routeQuota = tabForQuota?.url ? await longChatQuota.getQuota(normalizedQuotaRouteKey(tabForQuota.url)) : { active: false };
+    if (!billingAllowsIndex(access, routeQuota.active)) return { ok: false, reason: "pro-required" };
   }
   const tab = await activeNormalTab();
   if (!tab?.id) {
@@ -416,6 +425,26 @@ async function forwardContentSnapshot(message, sender, sendResponse) {
   }
 }
 
+function isSidepanelOpenForWindow(windowId) {
+  for (const boundWindowId of sidepanelPorts.values()) {
+    if (boundWindowId === "global") return true;
+    if (windowId != null && boundWindowId === windowId) return true;
+    if (windowId == null && boundWindowId != null) return true;
+  }
+  return false;
+}
+
+function notifySidepanelState(windowTarget, isOpen) {
+  const query = Number.isInteger(windowTarget)
+    ? { url: SUPPORTED_MATCHES, windowId: windowTarget }
+    : { url: SUPPORTED_MATCHES };
+  chrome.tabs.query(query).then((tabs) => {
+    for (const tab of tabs || []) {
+      void chrome.tabs.sendMessage(tab.id, { type: "POLARIS_SIDEPANEL_STATUS", open: isOpen }).catch(() => {});
+    }
+  }).catch(() => {});
+}
+
 function configureAction() {
   if (typeof chrome.sidePanel?.setPanelBehavior !== "function") {
     // Firefox: the sidepanel page is a sidebar_action; toggle it from the user's click.
@@ -437,6 +466,33 @@ function configureAction() {
 
 configureAction();
 
+chrome.runtime.onConnect?.addListener?.((port) => {
+  if (port?.name !== "polaris-sidepanel") return;
+  sidepanelPorts.set(port, null);
+  const assignWindow = (windowTarget) => {
+    if (!sidepanelPorts.has(port) || sidepanelPorts.get(port) === windowTarget) return;
+    sidepanelPorts.set(port, windowTarget);
+    notifySidepanelState(windowTarget, true);
+  };
+  const fallbackTimer = setTimeout(() => {
+    if (sidepanelPorts.has(port) && sidepanelPorts.get(port) == null) assignWindow("global");
+  }, 60);
+  port.onMessage?.addListener?.((msg) => {
+    if (Number.isInteger(msg?.windowId)) {
+      clearTimeout(fallbackTimer);
+      assignWindow(msg.windowId);
+    }
+  });
+  port.onDisconnect.addListener(() => {
+    clearTimeout(fallbackTimer);
+    const bound = sidepanelPorts.get(port);
+    sidepanelPorts.delete(port);
+    if (bound != null && !isSidepanelOpenForWindow(bound === "global" ? null : bound)) {
+      notifySidepanelState(bound, false);
+    }
+  });
+});
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message.type !== "string") {
     return;
@@ -448,7 +504,28 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "POLARIS_WINDOW_READY") {
-    if (message.windowType === "sidepanel") void requestContentState().catch(() => {});
+    if (message.windowType === "sidepanel") {
+      void requestContentState().catch(() => {});
+    }
+    return;
+  }
+
+  if (message.type === "POLARIS_OPEN_SIDEPANEL") {
+    const tabId = sender.tab?.id;
+    const windowId = sender.tab?.windowId;
+    const open = typeof chrome.sidePanel?.open === "function"
+      ? (tabId != null
+        ? chrome.sidePanel.open({ tabId }).catch(() => (windowId != null ? chrome.sidePanel.open({ windowId }) : Promise.reject(new Error("unavailable"))))
+        : windowId != null ? chrome.sidePanel.open({ windowId }) : Promise.reject(new Error("unavailable")))
+      : typeof chrome.sidebarAction?.open === "function"
+        ? chrome.sidebarAction.open()
+        : Promise.reject(new Error("unavailable"));
+    void open.then(() => sendResponse({ ok: true })).catch(() => sendResponse({ ok: false }));
+    return true;
+  }
+
+  if (message.type === "POLARIS_SIDEPANEL_STATUS") {
+    sendResponse({ ok: true, open: isSidepanelOpenForWindow(sender.tab?.windowId) });
     return;
   }
 

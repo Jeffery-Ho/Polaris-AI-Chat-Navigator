@@ -40,7 +40,7 @@ test('server revocation immediately removes cached Pro and validates no original
 });
 
 test('trial expiry requires two replaceable platforms without restarting the trial',async()=>{
- const f=fixture();await f.service.getView();await f.service.rememberPlatform('claude');await f.service.rememberPlatform('chatgpt');f.advance(8*86400000);const expired=await f.service.getView();assert.equal(expired.tier,'free');assert.equal(expired.needsPlatformChoice,true);assert.deepEqual(expired.suggestedPlatforms,['chatgpt','claude']);await assert.rejects(f.service.selectPlatforms(['chatgpt','claude','gemini']));await f.service.selectPlatforms(['chatgpt','gemini']);assert.equal((await f.service.getView()).needsPlatformChoice,false);await f.service.selectPlatforms(['kimi','grok']);assert.deepEqual((await f.service.getView()).platforms,['kimi','grok']);
+ const f=fixture();await f.service.getView();await f.service.rememberPlatform('claude');await f.service.rememberPlatform('chatgpt');f.advance(8*86400000);const expired=await f.service.getView();assert.equal(expired.tier,'free');assert.equal(expired.needsPlatformChoice,false);assert.deepEqual(expired.platforms,['claude','chatgpt']);assert.deepEqual(expired.suggestedPlatforms,['chatgpt','claude']);await assert.rejects(f.service.selectPlatforms(['chatgpt','claude','gemini']));await f.service.selectPlatforms(['chatgpt','gemini']);assert.equal((await f.service.getView()).needsPlatformChoice,false);await f.service.selectPlatforms(['kimi','grok']);assert.deepEqual((await f.service.getView()).platforms,['kimi','grok']);
 });
 
 test('installation stays stable across worker restarts and deactivation requires server confirmation',async()=>{

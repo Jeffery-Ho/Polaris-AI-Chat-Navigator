@@ -11,7 +11,8 @@ import { bindSearchInput } from "./search-input.js";
 import { sendRuntimeMessage } from "./runtime-message.js";
 import { createMarkerListReconciler } from "./marker-list-reconciler.js";
 import { createMarkerStreamingIndicator } from "./marker-motion-suppression.js";
-import { createSidepanelReleaseNotice } from "./sidepanel-release-notice.js";
+import { createSidepanelReleaseNotice, storeRatingUrl } from "./sidepanel-release-notice.js";
+import { chapterAncestors } from "./sidepanel-chapter-state.js";
 import { didWindowConversationChange } from "./window-source-state.js";
 import { releaseNotesForUpdate } from "./release-notes.js";
 import { SUPPORTED_PLATFORMS, createPlatformLinks, rememberPlatform } from "./supported-platforms.js";
@@ -21,6 +22,11 @@ import { createVirtualList } from "./virtual-list.js";
 import { createSidepanelConversationStatus } from "./sidepanel-conversation-status.js";
 
 const RELEASE_NOTES_URL = "https://polaris-ai.work/release-notes/";
+const PINNED_MARKERS_STORAGE_KEY = "polaris-pinned-markers";
+const POSITIVE_ACTIONS_STORAGE_KEY = "polaris-positive-actions";
+const RATING_JUMP_THRESHOLD = 10;
+const RATING_EXPORT_THRESHOLD = 2;
+const FREE_PIN_LIMIT_PER_ROUTE = 3;
 
 export function initializeSidepanel() {
   const SYSTEM_THEME_QUERY = "(prefers-color-scheme: dark)";
@@ -69,7 +75,12 @@ export function initializeSidepanel() {
     returnScrollY: 0,
     returnFocusTarget: "",
     markerQuery: "",
-    fullSearch: { key: "", items: [], total: 0, hasMore: false, loading: false },
+    searchScope: "all",
+    chaptersOnlyPinned: false,
+    searchOccurrenceIndex: 0,
+    pinnedByRoute: {},
+    positiveActions: { jumps: 0, exports: 0, dismissedAt: 0 },
+    fullSearch: { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false },
     chapterQuery: "",
     chaptersStatus: "idle",
     treeChapters: [],
@@ -80,8 +91,128 @@ export function initializeSidepanel() {
     pendingMakerScrollY: null,
     pendingModeTarget: "",
     retainedReading: null,
-    isChangingMode: false
+    isChangingMode: false,
+    longChatQuota: null,
+    pinLimitRoute: "",
+    dismissedLongChatPromptRoutes: new Set()
   };
+
+  function pinnedSetForRoute(routeKey = state.routeKey) {
+    const list = routeKey ? state.pinnedByRoute?.[routeKey] : null;
+    return new Set(Array.isArray(list) ? list : []);
+  }
+
+  function isMarkerPinned(markerKey, routeKey = state.routeKey) {
+    return Boolean(markerKey && pinnedSetForRoute(routeKey).has(markerKey));
+  }
+
+  function persistLocalPreference(key, value) {
+    try {
+      chrome.storage?.local?.set?.({ [key]: value })?.catch?.(() => {});
+    } catch {
+      // Ignore transient storage errors.
+    }
+  }
+
+  function togglePinnedMarker(markerKey, routeKey = state.routeKey) {
+    if (!markerKey || !routeKey) return;
+    const next = { ...(state.pinnedByRoute || {}) };
+    const set = new Set(Array.isArray(next[routeKey]) ? next[routeKey] : []);
+    if (set.has(markerKey)) {
+      set.delete(markerKey);
+      if (state.pinLimitRoute === routeKey) state.pinLimitRoute = "";
+    } else {
+      const view = billing.getView();
+      if (view?.available && view.fullAccess !== true && set.size >= FREE_PIN_LIMIT_PER_ROUTE) {
+        state.pinLimitRoute = routeKey;
+        render();
+        return;
+      }
+      set.add(markerKey);
+    }
+    if (set.size) {
+      delete next[routeKey];
+      next[routeKey] = [...set];
+      const routes = Object.keys(next);
+      while (routes.length > 40) delete next[routes.shift()];
+    } else {
+      delete next[routeKey];
+    }
+    state.pinnedByRoute = next;
+    persistLocalPreference(PINNED_MARKERS_STORAGE_KEY, next);
+    render();
+  }
+
+  function recordPositiveAction(kind) {
+    const prev = state.positiveActions || { jumps: 0, exports: 0, dismissedAt: 0 };
+    const next = {
+      jumps: prev.jumps + (kind === "jump" ? 1 : 0),
+      exports: prev.exports + (kind === "export" ? 1 : 0),
+      dismissedAt: prev.dismissedAt || 0
+    };
+    state.positiveActions = next;
+    persistLocalPreference(POSITIVE_ACTIONS_STORAGE_KEY, next);
+    if (!next.dismissedAt && (next.jumps === RATING_JUMP_THRESHOLD || next.exports === RATING_EXPORT_THRESHOLD)) {
+      render();
+    }
+  }
+
+  function shouldShowRatingNudge(snapshot) {
+    const stats = state.positiveActions || {};
+    if (stats.dismissedAt || !snapshot?.hasConversation) return false;
+    return Number(stats.jumps) >= RATING_JUMP_THRESHOLD || Number(stats.exports) >= RATING_EXPORT_THRESHOLD;
+  }
+
+  function renderRatingNudge() {
+    const banner = element("aside", "rating-nudge");
+    banner.setAttribute("role", "region");
+    banner.setAttribute("aria-label", locale === "zh" ? "评价推荐" : "Rate Polaris");
+    const copy = element("p", "rating-nudge-copy", locale === "zh"
+      ? "Polaris 帮到你了吗？欢迎前往商店留下评价。"
+      : "Finding Polaris helpful? A quick store review helps others discover it.");
+    const actions = element("div", "rating-nudge-actions");
+    const rateLink = element("a", "secondary-button rating-nudge-cta", locale === "zh" ? "去评分" : "Rate Polaris");
+    rateLink.href = storeRatingUrl(navigator, chrome.runtime);
+    rateLink.target = "_blank";
+    rateLink.rel = "noopener noreferrer";
+    rateLink.addEventListener("click", () => {
+      state.positiveActions = { ...state.positiveActions, dismissedAt: Date.now() };
+      persistLocalPreference(POSITIVE_ACTIONS_STORAGE_KEY, state.positiveActions);
+      render();
+    });
+    const dismiss = element("button", "rating-nudge-close", locale === "zh" ? "暂不" : "Dismiss");
+    dismiss.type = "button";
+    dismiss.addEventListener("click", () => {
+      state.positiveActions = { ...state.positiveActions, dismissedAt: Date.now() };
+      persistLocalPreference(POSITIVE_ACTIONS_STORAGE_KEY, state.positiveActions);
+      render();
+    });
+    actions.append(rateLink, dismiss);
+    banner.append(copy, actions);
+    return banner;
+  }
+
+  function loadLocalPreferences() {
+    if (typeof chrome === "undefined" || typeof chrome.storage?.local?.get !== "function") return;
+    Promise.resolve(chrome.storage.local.get([PINNED_MARKERS_STORAGE_KEY, POSITIVE_ACTIONS_STORAGE_KEY])).then((stored) => {
+      if (!stored || typeof stored !== "object") return;
+      let changed = false;
+      if (stored[PINNED_MARKERS_STORAGE_KEY] && typeof stored[PINNED_MARKERS_STORAGE_KEY] === "object") {
+        state.pinnedByRoute = stored[PINNED_MARKERS_STORAGE_KEY];
+        changed = true;
+      }
+      if (stored[POSITIVE_ACTIONS_STORAGE_KEY] && typeof stored[POSITIVE_ACTIONS_STORAGE_KEY] === "object") {
+        const s = stored[POSITIVE_ACTIONS_STORAGE_KEY];
+        state.positiveActions = {
+          jumps: Number(s.jumps) || 0,
+          exports: Number(s.exports) || 0,
+          dismissedAt: Number(s.dismissedAt) || 0
+        };
+        changed = true;
+      }
+      if (changed && state.snapshot) render();
+    }).catch(() => {});
+  }
   const platformMenu = createSidepanelPlatformMenu({ document, chrome, locale,
     getView: () => billing.getView(), getPlatform: () => activePlatform(state.snapshot)?.key,
     onManage: () => billing.open("platforms"),
@@ -120,6 +251,8 @@ export function initializeSidepanel() {
       if (!navigator.clipboard?.writeText) throw new Error("Clipboard unavailable");
       await navigator.clipboard.writeText(text);
     },
+    isPinned: (key) => isMarkerPinned(key),
+    onTogglePin: (key) => togglePinnedMarker(key),
     async onLocate(markerKey) {
       if (state.snapshot?.conversationIndex) return locateIndexed(markerKey, "jump-to-chapter");
       const response = await chrome.runtime.sendMessage({
@@ -131,6 +264,7 @@ export function initializeSidepanel() {
         if (state.snapshot?.conversationIndex) { showIndexNotice(response?.reason); return; }
         throw new Error("Source unavailable");
       }
+      recordPositiveAction("jump");
     }
   });
   const conversationExport = createSidepanelConversationExport({ document, locale, appName: chrome.i18n.getMessage("extName"),
@@ -138,6 +272,8 @@ export function initializeSidepanel() {
     getPriceLabel: () => billing.formatPrice(),
     onCheckout: () => billing.startCheckout(),
     onUpgrade: () => billing.open("upgrade"),
+    onConsumeProAction: kind => chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "pro-action-consume", kind }),
+    onPositiveAction: () => recordPositiveAction("export"),
     async onQuota() {
       const result = await chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "export-quota" });
       if (!result?.ok) throw new Error("Quota unavailable");
@@ -145,11 +281,13 @@ export function initializeSidepanel() {
       return { locked: !unlimited && completed >= limit, resetAt };
     },
     onDownload: fields => chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "export-file", ...fields }),
-    async onRead() {
+    async onRead({ pinnedOnly = false } = {}) {
       const routeKey = state.routeKey; const tabId = state.sourceTabId;
       const generation = state.snapshot?.conversationIndex?.generation;
+      const selectedMarkerKeys = pinnedOnly ? [...pinnedSetForRoute(routeKey)] : null;
       const result = await chrome.runtime.sendMessage({ type: "POLARIS_WINDOW_COMMAND", command: "get-conversation-export",
-        expectedTabId: tabId, expectedRouteKey: routeKey, generation, expectResult: true });
+        expectedTabId: tabId, expectedRouteKey: routeKey, generation,
+        ...(selectedMarkerKeys ? { selectedMarkerKeys } : {}), expectResult: true });
       if (!result?.ok || state.sourceTabId !== tabId || state.routeKey !== routeKey
         || state.snapshot?.conversationIndex?.generation !== generation) throw new Error("Source unavailable");
       return result;
@@ -330,28 +468,31 @@ export function initializeSidepanel() {
     const response = await chrome.runtime.sendMessage({ type: "POLARIS_WINDOW_COMMAND", command, markerKey,
       expectedTabId: tab, expectedRouteKey: route, generation, expectResult: true });
     if (requestId !== locateSequence || state.sourceTabId !== tab || state.routeKey !== route || state.snapshot?.conversationIndex?.generation !== generation) return;
-    if (response?.ok || response?.reason === "navigation-cancelled") return;
+    if (response?.ok) { recordPositiveAction("jump"); return; }
+    if (response?.reason === "navigation-cancelled") return;
     if (response?.reason === "not-mounted" && !state.markerQuery.trim()) return;
     showIndexNotice(response?.reason, { markerKey });
   }
 
   function requestFullSearch(append = false) {
     const index = state.snapshot?.conversationIndex;
-    if (!index || !state.markerQuery.trim()) return;
-    const key = JSON.stringify([state.sourceTabId, state.routeKey, index.generation, index.revision, state.markerQuery]);
+    if (!supportsIndexedSearch(state.snapshot) || !state.markerQuery.trim()) return;
+    const role = state.searchScope === "user" ? "user" : state.searchScope === "assistant" ? "assistant" : "all";
+    const key = JSON.stringify([state.sourceTabId, state.routeKey, index.generation, index.revision, state.markerQuery, role]);
     if (!append && state.fullSearch.key === key) return;
     const offset = append ? state.fullSearch.items.length : 0;
-    state.fullSearch = { ...state.fullSearch, key, loading: true, ...(append ? {} : { items: [], total: 0, hasMore: false }) };
+    if (!append) state.searchOccurrenceIndex = 0;
+    state.fullSearch = { ...state.fullSearch, key, loading: true, ...(append ? {} : { items: [], total: 0, totalOccurrences: 0, hasMore: false }) };
     window.clearTimeout(searchTimer);
     const query = state.markerQuery;
     const route = state.routeKey; const tab = state.sourceTabId;
     searchTimer = window.setTimeout(async () => {
       try {
-        const result = await chrome.runtime.sendMessage({ type: "POLARIS_WINDOW_COMMAND", command: "search-conversation", query, offset,
+        const result = await chrome.runtime.sendMessage({ type: "POLARIS_WINDOW_COMMAND", command: "search-conversation", query, offset, role,
           expectedTabId: tab, expectedRouteKey: route, generation: index.generation, expectResult: true });
         if (state.fullSearch.key !== key || state.routeKey !== route || state.sourceTabId !== tab || state.snapshot?.conversationIndex?.generation !== result?.generation) return;
         state.fullSearch = { key, items: append ? [...state.fullSearch.items, ...result.items] : result.items,
-          total: result.total, hasMore: result.hasMore, loading: false };
+          total: result.total, totalOccurrences: result.totalOccurrences || 0, hasMore: result.hasMore, loading: false };
         render();
       } catch {
         if (state.fullSearch.key === key) { state.fullSearch.loading = false; render(); }
@@ -436,6 +577,18 @@ export function initializeSidepanel() {
   }
 
   function sendReady() {
+    if (typeof chrome.runtime?.connect === "function") {
+      try {
+        const port = chrome.runtime.connect({ name: "polaris-sidepanel" });
+        if (port && typeof chrome.windows?.getCurrent === "function") {
+          Promise.resolve(chrome.windows.getCurrent()).then((win) => {
+            if (Number.isInteger(win?.id)) port.postMessage?.({ windowId: win.id });
+          }).catch(() => {});
+        }
+      } catch {
+        // Connect may be unavailable in test environments without port support.
+      }
+    }
     sendRuntimeMessage(chrome, { type: "POLARIS_WINDOW_READY", windowType: "sidepanel" });
   }
 
@@ -510,11 +663,64 @@ export function initializeSidepanel() {
       key: JSON.stringify([state.sourceTabId, state.routeKey, snapshot.conversationIndex?.generation]),
       enabled: state.activeTab !== "settings" && normalizeHistoryMode(snapshot.config?.historyMode) === "loaded"
       && !snapshot.conversationAwaiting && snapshot.conversationIndex
-      && billingAllowsPlatform(billing.getView(), snapshot.platform) && billingAllowsIndex(billing.getView())
+      && billingAllowsPlatform(billing.getView(), snapshot.platform) && indexAllowedForSnapshot(snapshot)
     });
     if (showReadingStatus) {
+      body.querySelector(":scope > .long-chat-prompt")?.remove();
+      body.querySelector(":scope > .rating-nudge")?.remove();
       if (body.firstElementChild !== conversationStatus.element) body.prepend(conversationStatus.element);
-    } else conversationStatus.element.remove();
+    } else {
+      conversationStatus.element.remove();
+      const showLongChatPrompt = state.activeTab === "navigation" && shouldShowLongChatPrompt(snapshot);
+      if (showLongChatPrompt) {
+        body.querySelector(":scope > .rating-nudge")?.remove();
+        const nextPrompt = renderLongChatPrompt(snapshot);
+        const existingPrompt = body.querySelector(":scope > .long-chat-prompt");
+        if (existingPrompt) {
+          if (!existingPrompt.isEqualNode(nextPrompt)) existingPrompt.replaceWith(nextPrompt);
+        } else {
+          body.prepend(nextPrompt);
+        }
+      } else {
+        body.querySelector(":scope > .long-chat-prompt")?.remove();
+        const showNudge = state.activeTab === "navigation" && shouldShowRatingNudge(snapshot);
+        if (showNudge) {
+          const nextNudge = renderRatingNudge();
+          const existingNudge = body.querySelector(":scope > .rating-nudge");
+          if (existingNudge) {
+            if (!existingNudge.isEqualNode(nextNudge)) existingNudge.replaceWith(nextNudge);
+          } else {
+            body.prepend(nextNudge);
+          }
+        } else {
+          body.querySelector(":scope > .rating-nudge")?.remove();
+        }
+      }
+    }
+    const showPinLimit = state.activeTab !== "settings" && Boolean(state.pinLimitRoute && state.pinLimitRoute === state.routeKey)
+      && billing.getView()?.available && billing.getView()?.fullAccess !== true;
+    if (showPinLimit) {
+      const nextPinPrompt = renderPinLimitPrompt();
+      const existingPinPrompt = body.querySelector(":scope > .pin-limit-prompt");
+      if (existingPinPrompt) {
+        if (!existingPinPrompt.isEqualNode(nextPinPrompt)) existingPinPrompt.replaceWith(nextPinPrompt);
+      } else {
+        body.prepend(nextPinPrompt);
+      }
+    } else {
+      body.querySelector(":scope > .pin-limit-prompt")?.remove();
+    }
+    if (shouldShowSearchProNudge(snapshot)) {
+      const nextSearchNudge = renderSearchProNudge();
+      const existingSearchNudge = body.querySelector(":scope > .search-pro-nudge");
+      if (existingSearchNudge) {
+        if (!existingSearchNudge.isEqualNode(nextSearchNudge)) existingSearchNudge.replaceWith(nextSearchNudge);
+      } else {
+        body.append(nextSearchNudge);
+      }
+    } else {
+      body.querySelector(":scope > .search-pro-nudge")?.remove();
+    }
     const skeletonStatus = body.querySelector(".conversation-skeleton-status");
     if (skeletonStatus) skeletonStatus.hidden = Boolean(showReadingStatus);
     const showConversationActions = state.activeTab === "chapters" && snapshot.hasConversation && !snapshot.conversationAwaiting && !showReadingStatus
@@ -522,7 +728,8 @@ export function initializeSidepanel() {
     const exportReady = Boolean(showConversationActions && !isLoading && !snapshot.loading && !snapshot.conversationLoading && !snapshot.conversationStalled
       && (!snapshot.conversationIndex || snapshot.conversationIndex.phase === "complete" && snapshot.conversationIndex.backfill?.phase !== "running"));
     conversationExport.update({ key: `${state.sourceTabId}:${state.routeKey}:${snapshot.conversationIndex?.generation || "dom"}`,
-      enabled: exportReady, complete: Boolean(snapshot.conversationIndex && snapshot.conversationIndex.coverage !== "loaded") });
+      enabled: exportReady, complete: Boolean(snapshot.conversationIndex && snapshot.conversationIndex.coverage !== "loaded"),
+      pinnedCount: pinnedSetForRoute(state.routeKey).size });
     if (showConversationActions) {
       if (body.firstElementChild !== conversationExport.element) body.prepend(conversationExport.element);
     }
@@ -726,13 +933,171 @@ export function initializeSidepanel() {
     return header;
   }
 
+  function matchesPinnedScope(markerKey, routeKey = state.routeKey) {
+    if (!markerKey) return false;
+    const pinned = pinnedSetForRoute(routeKey);
+    if (!pinned.size) return false;
+    if (pinned.has(markerKey)) return true;
+    const prefix = `${markerKey}:`;
+    for (const key of pinned) {
+      if (key.startsWith(prefix)) return true;
+    }
+    return false;
+  }
+
+  function filterMarkerItemsByScope(items, scope = state.searchScope) {
+    if (!Array.isArray(items) || scope === "all") return items || [];
+    if (scope === "user") return items.filter((item) => item.type === "user");
+    if (scope === "assistant") return items.filter((item) => item.type === "ai" || item.type === "result");
+    if (scope === "pinned") {
+      return items.filter((item) => matchesPinnedScope(item.markerKey) || isMarkerPinned(item.key));
+    }
+    return items;
+  }
+
+  function computeSearchOccurrences(snapshot) {
+    if (!snapshot?.hasConversation) return [];
+    if (state.activeTab === "chapters") {
+      const query = state.chapterQuery.trim();
+      if (!query) return [];
+      const nodes = state.retainedReading ? [state.retainedReading] : state.treeChapters;
+      const byKey = new Map(nodes.map((node) => [node.markerKey, node]));
+      const pinned = pinnedSetForRoute(state.routeKey);
+      const matches = [];
+      for (const node of nodes) {
+        if (state.chaptersOnlyPinned && !pinned.has(node.markerKey)) continue;
+        const pathText = chapterAncestors(byKey, node.markerKey).map((key) => byKey.get(key)?.title).join(" / ");
+        if (matchesSearch(query, pathText)) matches.push({ kind: "chapter", key: node.markerKey, markerKey: node.markerKey });
+      }
+      return matches;
+    }
+    const query = state.markerQuery.trim();
+    if (!query) return [];
+    const fullSearch = supportsIndexedSearch(snapshot);
+    if (fullSearch) {
+      const source = state.searchScope === "pinned"
+        ? state.fullSearch.items.filter((item) => matchesPinnedScope(item.markerKey))
+        : state.fullSearch.items;
+      const matches = [];
+      for (const item of source) {
+        const snippets = Array.isArray(item.snippets) && item.snippets.length
+          ? item.snippets
+          : [{ parts: item.parts, matchIndex: 0 }];
+        snippets.forEach((snippet, snippetIndex) => {
+          matches.push({ kind: "indexed", key: item.key, markerKey: item.markerKey, snippetIndex, parts: snippet.parts });
+        });
+      }
+      return matches;
+    }
+    const base = filterMarkerItemsByScope(snapshot.allMarkerItems || snapshot.markerItems || [], state.searchScope);
+    return filterItems(base, query)
+      .filter((item) => item.type !== "empty")
+      .map((item) => ({ kind: "maker", key: item.key, markerKey: item.markerKey || "" }));
+  }
+
+  function activeSearchOccurrence(snapshot) {
+    const occurrences = computeSearchOccurrences(snapshot);
+    if (!occurrences.length) return null;
+    const index = Math.max(0, Math.min(state.searchOccurrenceIndex, occurrences.length - 1));
+    return occurrences[index];
+  }
+
+  function scrollMakerCardIntoView(key) {
+    if (!key) return;
+    if (virtualMarkers?.scrollToKey?.(key, { focus: false })) return;
+    const target = Array.from(root.querySelectorAll(".maker-list > .maker-card"))
+      .find((card) => card.dataset.markerRenderKey === key);
+    if (!target) return;
+    root.querySelectorAll("[data-search-located]").forEach((card) => delete card.dataset.searchLocated);
+    target.dataset.searchLocated = "true";
+    const headerBottom = root.querySelector(".window-search-bar")?.getBoundingClientRect().bottom || 0;
+    window.scrollTo({
+      top: Math.max(0, window.scrollY + target.getBoundingClientRect().top - headerBottom - 12),
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"
+    });
+  }
+
+  function stepSearchOccurrence(delta, snapshot) {
+    const occurrences = computeSearchOccurrences(snapshot);
+    if (!occurrences.length) return;
+    state.searchOccurrenceIndex = (state.searchOccurrenceIndex + delta + occurrences.length) % occurrences.length;
+    const current = occurrences[state.searchOccurrenceIndex];
+    render();
+    if (!current) return;
+    if (current.kind === "chapter") {
+      chapterReader.scrollToChapter(current.markerKey);
+    } else {
+      scrollMakerCardIntoView(current.key);
+      if (current.kind === "indexed" && current.markerKey) {
+        void locateIndexed(current.markerKey).catch(showIndexNotice);
+      }
+    }
+  }
+
+  function decorateIndexedItems(items, activeOcc) {
+    const pinnedCount = pinnedSetForRoute(state.routeKey).size;
+    if (!pinnedCount && !activeOcc) return items;
+    return items.map((item) => {
+      const pinned = isMarkerPinned(item.markerKey);
+      const isCurrent = Boolean(activeOcc && activeOcc.kind === "indexed" && activeOcc.key === item.key);
+      if (!pinned && !isCurrent) return item;
+      return {
+        ...item,
+        isPinned: pinned,
+        isSearchCurrent: isCurrent,
+        parts: isCurrent && activeOcc.parts ? activeOcc.parts : item.parts
+      };
+    });
+  }
+
+  function syncMarkerPinButton(row, markerKey, label) {
+    const existing = row.querySelector(":scope > .maker-pin-button");
+    if (!markerKey) { existing?.remove(); return; }
+    const pinned = isMarkerPinned(markerKey);
+    const nestedInButton = row.tagName === "BUTTON";
+    let pin = existing;
+    if (!(pin instanceof HTMLElement) || (nestedInButton ? pin.tagName === "BUTTON" : pin.tagName !== "BUTTON")) {
+      existing?.remove();
+      pin = element(nestedInButton ? "span" : "button", "maker-pin-button");
+      if (nestedInButton) {
+        pin.setAttribute("aria-hidden", "true");
+      } else {
+        pin.type = "button";
+      }
+      const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+      svg.setAttribute("viewBox", "0 0 24 24");
+      svg.setAttribute("aria-hidden", "true");
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", "m12 3 2.7 5.5 6 .9-4.3 4.2 1 6-5.4-2.8-5.4 2.8 1-6-4.3-4.2 6-.9L12 3Z");
+      svg.appendChild(path);
+      pin.appendChild(svg);
+      const activate = (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        togglePinnedMarker(pin.dataset.markerKey || "");
+      };
+      pin.addEventListener("click", activate);
+      row.append(pin);
+    }
+    pin.dataset.markerKey = markerKey;
+    pin.classList.toggle("is-pinned", pinned);
+    const actionLabel = pinned ? (locale === "zh" ? "取消星标" : "Unpin") : (locale === "zh" ? "星标" : "Pin");
+    if (!nestedInButton) {
+      pin.setAttribute("aria-pressed", String(pinned));
+      pin.setAttribute("aria-label", label ? `${actionLabel}: ${label}` : actionLabel);
+    }
+    pin.title = actionLabel;
+  }
+
   function renderSearch(snapshot) {
     if (state.activeTab === "settings") return null;
     const bar = element("div", "window-search-bar");
     const search = element("div", "window-search");
     const isChapterSearch = state.activeTab === "chapters";
-    const isFullSearch = !isChapterSearch && canSearchConversation(snapshot);
-    const fullSearchLabel = locale === "zh" ? "搜索已加载消息" : "Search loaded messages";
+    const isFullSearch = !isChapterSearch && supportsIndexedSearch(snapshot);
+    const fullSearchLabel = canSearchConversation(snapshot)
+      ? (locale === "zh" ? "搜索已加载消息" : "Search loaded messages")
+      : (locale === "zh" ? "搜索页面正文" : "Search page messages");
     search.setAttribute("aria-label", isChapterSearch
       ? (locale === "zh" ? "搜索章节" : "Search chapters")
       : isFullSearch ? fullSearchLabel : (locale === "zh" ? "搜索 Maker" : "Search Makers"));
@@ -763,6 +1128,7 @@ export function initializeSidepanel() {
     clear.appendChild(clearIcon);
     clear.addEventListener("click", () => {
       cancelIndexedLocation(); document.querySelector(".index-notice")?.remove();
+      state.searchOccurrenceIndex = 0;
       if (isChapterSearch) state.chapterQuery = "";
       else state.markerQuery = "";
       render();
@@ -772,6 +1138,7 @@ export function initializeSidepanel() {
       onInput: (value) => {
         cancelIndexedLocation(); document.querySelector(".index-notice")?.remove();
         clear.hidden = !value;
+        state.searchOccurrenceIndex = 0;
         if (state.activeTab === "chapters") state.chapterQuery = value;
         else state.markerQuery = value;
       },
@@ -785,7 +1152,7 @@ export function initializeSidepanel() {
       const results = element("div", "window-search-results");
       results.setAttribute("role", "list");
       results.setAttribute("aria-label", locale === "zh" ? "搜索结果" : "Search results");
-      const items = filterItems(snapshot.markerItems || [], state.markerQuery)
+      const items = filterItems(filterMarkerItemsByScope(snapshot.markerItems || [], state.searchScope), state.markerQuery)
         .filter((item) => item.type !== "empty");
       for (const item of items) {
         const row = element("div", "window-search-result-row");
@@ -834,6 +1201,68 @@ export function initializeSidepanel() {
       });
     }
     bar.append(search);
+    if (snapshot?.hasConversation) {
+      const tools = element("div", "window-search-tools");
+      const scopes = element("div", "search-scope-pills");
+      scopes.setAttribute("role", "group");
+      scopes.setAttribute("aria-label", locale === "zh" ? "筛选范围" : "Search scope");
+      const scopeList = isChapterSearch
+        ? [
+            ["all", locale === "zh" ? "全部" : "All"],
+            ["pinned", locale === "zh" ? "★ 星标" : "★ Pinned"]
+          ]
+        : [
+            ["all", locale === "zh" ? "全部" : "All"],
+            ["user", locale === "zh" ? "提问" : "You"],
+            ["assistant", locale === "zh" ? "回答" : "AI"],
+            ["pinned", locale === "zh" ? "★ 星标" : "★ Pinned"]
+          ];
+      const currentScope = isChapterSearch ? (state.chaptersOnlyPinned ? "pinned" : "all") : state.searchScope;
+      for (const [scopeKey, label] of scopeList) {
+        const pill = element("button", `search-scope-pill${currentScope === scopeKey ? " is-active" : ""}`, label);
+        pill.type = "button";
+        pill.dataset.searchScope = scopeKey;
+        pill.setAttribute("aria-pressed", String(currentScope === scopeKey));
+        pill.addEventListener("click", () => {
+          state.searchOccurrenceIndex = 0;
+          if (isChapterSearch) {
+            state.chaptersOnlyPinned = scopeKey === "pinned";
+          } else {
+            state.searchScope = scopeKey;
+          }
+          render();
+        });
+        scopes.append(pill);
+      }
+      tools.append(scopes);
+
+      if (input.value.trim()) {
+        const occurrences = computeSearchOccurrences(snapshot);
+        const reportedTotal = isFullSearch && state.searchScope !== "pinned"
+          ? Math.max(occurrences.length, Number(state.fullSearch.totalOccurrences) || 0)
+          : occurrences.length;
+        const clamped = occurrences.length ? Math.min(state.searchOccurrenceIndex, occurrences.length - 1) : 0;
+        const nav = element("div", "search-occurrence-nav");
+        const prev = element("button", "search-nav-button", "‹");
+        prev.type = "button";
+        prev.dataset.searchNav = "prev";
+        prev.setAttribute("aria-label", locale === "zh" ? "上一个匹配" : "Previous match");
+        prev.title = prev.getAttribute("aria-label");
+        prev.disabled = occurrences.length === 0;
+        prev.addEventListener("click", () => stepSearchOccurrence(-1, snapshot));
+        const counter = element("span", "search-nav-count", occurrences.length ? `${clamped + 1} / ${reportedTotal}` : "0 / 0");
+        const next = element("button", "search-nav-button", "›");
+        next.type = "button";
+        next.dataset.searchNav = "next";
+        next.setAttribute("aria-label", locale === "zh" ? "下一个匹配" : "Next match");
+        next.title = next.getAttribute("aria-label");
+        next.disabled = occurrences.length === 0;
+        next.addEventListener("click", () => stepSearchOccurrence(1, snapshot));
+        nav.append(prev, counter, next);
+        tools.append(nav);
+      }
+      bar.append(tools);
+    }
     return bar;
   }
 
@@ -970,10 +1399,17 @@ export function initializeSidepanel() {
     if (snapshot.conversationIndex && snapshot.hasConversation && (!snapshot.conversationLoading || snapshot.conversationIndex.count > 0) && !emptyFailure) {
       windowMarkerListReconciler.reset(); markerStreamingIndicator.reset();
       const searching = Boolean(state.markerQuery.trim());
-      const fullSearch = searching && canSearchConversation(snapshot);
+      const fullSearch = searching && supportsIndexedSearch(snapshot);
       if (fullSearch) requestFullSearch();
-      const items = !searching ? withRecognitionHints(snapshot.markerItems || [], snapshot)
-        : fullSearch ? state.fullSearch.items : filterItems(snapshot.allMarkerItems || snapshot.markerItems || [], state.markerQuery);
+      const scopedBase = filterMarkerItemsByScope(snapshot.markerItems || [], state.searchScope);
+      const indexedSearchBase = filterMarkerItemsByScope(snapshot.allMarkerItems || snapshot.markerItems || [], state.searchScope);
+      const rawItems = !searching
+        ? (state.searchScope === "all" ? withRecognitionHints(scopedBase, snapshot) : scopedBase)
+        : fullSearch
+          ? (state.searchScope === "pinned" ? state.fullSearch.items.filter((item) => matchesPinnedScope(item.markerKey)) : state.fullSearch.items)
+          : filterItems(indexedSearchBase, state.markerQuery);
+      const activeOcc = activeSearchOccurrence(snapshot);
+      const items = decorateIndexedItems(rawItems, activeOcc);
       let list = panel.querySelector(':scope > .maker-list');
       if (!list) { list = element("div", "maker-list"); panel.replaceChildren(list); }
       if (virtualMarkerElement !== list) {
@@ -982,11 +1418,22 @@ export function initializeSidepanel() {
       }
       virtualMarkers.setItems(items);
       panel.querySelector(':scope > .index-list-status')?.remove();
-      if (!searching && !readFailed) return panel;
+      const emptyFiltered = !searching && state.searchScope !== "all" && !items.length;
+      if (!searching && !readFailed && !emptyFiltered) return panel;
       const status = element("div", "index-list-status"); status.setAttribute("role", "status");
-      status.textContent = fullSearch
-        ? state.fullSearch.loading ? (locale === "zh" ? "正在搜索已加载消息…" : "Searching loaded messages…") : (locale === "zh" ? `已加载内容中 ${state.fullSearch.total} 条消息匹配` : `${state.fullSearch.total} matching loaded messages`)
-        : searching ? (locale === "zh" ? `${items.length} 个 Maker 匹配` : `${items.length} matching Makers`) : indexStatusText(snapshot.conversationIndex);
+      status.textContent = emptyFiltered
+        ? (state.searchScope === "pinned"
+          ? (locale === "zh" ? "当前对话还没有星标项。" : "No pinned items in this chat yet.")
+          : (locale === "zh" ? "当前筛选条件下没有内容。" : "No matching items in this filter."))
+        : fullSearch
+          ? state.fullSearch.loading
+            ? (canSearchConversation(snapshot)
+              ? (locale === "zh" ? "正在搜索已加载消息…" : "Searching loaded messages…")
+              : (locale === "zh" ? "正在搜索页面正文…" : "Searching page messages…"))
+            : (canSearchConversation(snapshot)
+              ? (locale === "zh" ? `已加载内容中 ${state.fullSearch.total} 条消息匹配` : `${state.fullSearch.total} matching loaded messages`)
+              : (locale === "zh" ? `页面内 ${state.fullSearch.total} 条消息匹配` : `${state.fullSearch.total} matching page messages`))
+          : searching ? (locale === "zh" ? `${items.length} 个 Maker 匹配` : `${items.length} matching Makers`) : indexStatusText(snapshot.conversationIndex);
       if (fullSearch && state.fullSearch.hasMore) {
         const more = element("button", "secondary-button", locale === "zh" ? "加载更多结果" : "More results"); more.type = "button"; more.disabled = state.fullSearch.loading;
         more.addEventListener("click", () => { requestFullSearch(true); render(); }); status.append(more);
@@ -1026,12 +1473,16 @@ export function initializeSidepanel() {
       return panel;
     }
 
-    const items = withRecognitionHints(snapshot.markerItems || [], snapshot);
+    const items = filterMarkerItemsByScope(withRecognitionHints(snapshot.markerItems || [], snapshot), state.searchScope);
     if (!items.length) {
       windowMarkerListReconciler.reset();
       markerStreamingIndicator.reset();
       const empty = element("div", "empty-state empty-state-compact");
-      empty.appendChild(element("p", "empty-copy", locale === "zh" ? "当前对话还没有 Maker。" : "No Makers in this conversation yet."));
+      empty.appendChild(element("p", "empty-copy", state.searchScope === "pinned"
+        ? (locale === "zh" ? "当前对话还没有星标项。" : "No pinned items in this chat yet.")
+        : state.searchScope !== "all"
+          ? (locale === "zh" ? "当前筛选条件下没有内容。" : "No matching items in this filter.")
+          : (locale === "zh" ? "当前对话还没有 Maker。" : "No Makers in this conversation yet.")));
       panel.replaceChildren(empty);
       return panel;
     }
@@ -1082,14 +1533,15 @@ export function initializeSidepanel() {
 
   function updateIndexedRow(row, item) {
     row.indexItem = item;
-    row.className = `maker-card maker-card-${item.type === "result" ? "ai index-search-result" : item.type}${item.isExpanded ? " is-expanded" : ""}${item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey ? " is-active" : ""}${item.retainedOnly ? " is-retained-only" : ""}`;
+    const pinned = Boolean(item.markerKey && isMarkerPinned(item.markerKey));
+    row.className = `maker-card maker-card-${item.type === "result" ? "ai index-search-result" : item.type}${item.isExpanded ? " is-expanded" : ""}${item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey ? " is-active" : ""}${item.retainedOnly ? " is-retained-only" : ""}${pinned ? " is-pinned" : ""}${item.isSearchCurrent ? " is-search-current" : ""}`;
     row.dataset.markerRenderKey = item.key;
     row.dataset.availability = item.retainedOnly ? "retained" : "mounted";
     row.setAttribute("aria-label", item.image ? (locale === "zh" ? "图片" : "Image") : item.title || item.preview || "Maker");
     row.dataset.groupKey = item.groupKey || "";
     if (item.retainedOnly) row.title = locale === "zh" ? "已记忆（当前未在页面挂载），点击尝试定位" : "Retained in memory (unmounted on page); click to locate";
     else if (row.title) row.removeAttribute("title");
-    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments, Boolean(item.retainedOnly)]);
+    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments, Boolean(item.retainedOnly), pinned, Boolean(item.isSearchCurrent)]);
     if (row.dataset.indexSignature === signature) return;
     row.dataset.indexSignature = signature;
     const copy = element("span", "maker-copy");
@@ -1136,6 +1588,9 @@ export function initializeSidepanel() {
       if (item.type === "user") copy.querySelector(".maker-user-toggle").append(chevron);
       else { row.append(chevron); row.setAttribute("aria-expanded", String(Boolean(item.isExpanded))); }
     }
+    if (item.markerKey && ["ai", "result", "user"].includes(item.type)) {
+      syncMarkerPinButton(row, item.markerKey, item.title || item.preview || "");
+    }
   }
 
   function renderIndexedRow(item) {
@@ -1148,14 +1603,208 @@ export function initializeSidepanel() {
       else if (current.type === "user") send({ command: "toggle-user-group", groupKey: current.groupKey });
       else if (current.type === "fold") send({ command: "toggle-fold-group", foldKey: current.foldKey });
       else if (current.type === "earlier") send({ command: "toggle-earlier-groups" });
+      else if (current.retainedOnly && !state.markerQuery.trim() && canSearchConversation(state.snapshot)) {
+        recordPositiveAction("jump");
+        void openRetainedMessage(current.markerKey).catch(() => showIndexNotice("not-mounted", { markerKey: current.markerKey }));
+      }
       else void locateIndexed(current.markerKey).catch(showIndexNotice);
+    });
+    row.addEventListener("keydown", (event) => {
+      if (event.key.toLowerCase() === "p" && row.indexItem?.markerKey && ["ai", "result", "user"].includes(row.indexItem.type)) {
+        event.preventDefault();
+        togglePinnedMarker(row.indexItem.markerKey);
+      }
     });
     updateIndexedRow(row, item);
     return row;
   }
 
+  function indexAllowedForSnapshot(snapshot) {
+    return billingAllowsIndex(billing.getView(), Boolean(snapshot?.longChatTrialActive));
+  }
+
+  function refreshLongChatQuota(routeKey = state.routeKey) {
+    if (!routeKey || typeof chrome.runtime?.sendMessage !== "function") return;
+    Promise.resolve(chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "long-chat-quota", routeKey })).then((result) => {
+      if (!result?.ok || !result.quota || state.routeKey !== routeKey) return;
+      state.longChatQuota = result.quota;
+      render();
+    }).catch(() => {});
+  }
+
+  function shouldShowLongChatPrompt(snapshot) {
+    const view = billing.getView();
+    if (!view?.available || view.fullAccess === true || indexAllowedForSnapshot(snapshot)) return false;
+    if (!snapshot?.hasConversation || !snapshot.routeKey || state.dismissedLongChatPromptRoutes.has(snapshot.routeKey)) return false;
+    const index = snapshot.conversationIndex;
+    const hasUnmountedHistory = Boolean(index && index.coverage === "loaded" && Number(index.count) >= 6);
+    const hasLongMountedChat = (snapshot.markerItems || []).filter((item) => item.type === "user").length >= 8;
+    return hasUnmountedHistory || hasLongMountedChat;
+  }
+
+  async function activateLongChatTrial(button) {
+    if (button) button.disabled = true;
+    try {
+      const result = await chrome.runtime.sendMessage({
+        type: "POLARIS_WINDOW_COMMAND",
+        command: "activate-long-chat-trial",
+        expectedTabId: state.sourceTabId,
+        expectedRouteKey: state.routeKey,
+        backfillConsent: "granted",
+        expectResult: true
+      });
+      if (result?.ok) {
+        refreshLongChatQuota();
+        requestSourceState();
+        return;
+      }
+    } catch {}
+    if (button) button.disabled = false;
+    refreshLongChatQuota();
+  }
+
+  function renderPinLimitPrompt() {
+    const priceLabel = billing.formatPrice();
+    const banner = element("aside", "long-chat-prompt pin-limit-prompt");
+    banner.setAttribute("role", "region");
+    banner.setAttribute("aria-label", locale === "zh" ? "星标数量上限提示" : "Pin limit reached");
+    const header = element("div", "long-chat-prompt-header");
+    header.append(element("strong", "long-chat-prompt-title", locale === "zh"
+      ? `单对话免费可星标 ${FREE_PIN_LIMIT_PER_ROUTE} 个重点`
+      : `Free includes ${FREE_PIN_LIMIT_PER_ROUTE} pins per chat`));
+    const close = element("button", "long-chat-prompt-close");
+    close.type = "button";
+    close.setAttribute("aria-label", locale === "zh" ? "关闭" : "Dismiss");
+    close.title = close.getAttribute("aria-label");
+    const closeSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    closeSvg.setAttribute("viewBox", "0 0 24 24");
+    closeSvg.setAttribute("aria-hidden", "true");
+    const closePath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    closePath.setAttribute("d", "M6 6l12 12M18 6 6 18");
+    closeSvg.appendChild(closePath);
+    close.appendChild(closeSvg);
+    close.addEventListener("click", () => { state.pinLimitRoute = ""; render(); });
+    header.append(close);
+
+    const copy = element("p", "long-chat-prompt-copy", priceLabel
+      ? (locale === "zh"
+        ? `一次买断 Polaris Pro（${priceLabel}），即可无限星标、局部精选导出、一键续聊与导出 PDF。`
+        : `Buy Polaris Pro once (${priceLabel}) for unlimited pins, pinned-only exports, Handoff, and PDF views.`)
+      : (locale === "zh"
+        ? "解锁 Polaris Pro 即可无限星标、局部精选导出与无限长对话。"
+        : "Unlock Polaris Pro for unlimited pins, pinned exports, and long conversations."));
+    const actions = element("div", "long-chat-prompt-actions");
+    const cta = element("button", "settings-diagnostic-primary long-chat-prompt-cta", priceLabel
+      ? (locale === "zh" ? `以 ${priceLabel} 买断 Pro` : `Unlock Pro · ${priceLabel}`)
+      : (locale === "zh" ? "解锁 Polaris Pro" : "Unlock Polaris Pro"));
+    cta.type = "button";
+    cta.addEventListener("click", () => {
+      state.pinLimitRoute = "";
+      if (priceLabel) billing.startCheckout();
+      else billing.open("upgrade");
+    });
+    actions.append(cta);
+    banner.append(header, copy, actions);
+    return banner;
+  }
+
+  function shouldShowSearchProNudge(snapshot) {
+    if (state.activeTab !== "navigation" || !snapshot?.hasConversation) return false;
+    if (!state.markerQuery.trim()) return false;
+    if (canSearchConversation(snapshot)) return false;
+    const view = billing.getView();
+    if (!view?.available || view.fullAccess === true) return false;
+    const hasUnmountedHistory = Boolean(snapshot.conversationIndex?.coverage === "loaded");
+    const hasMultipleTurns = (snapshot.markerItems || []).filter((item) => item.type === "user").length >= 4;
+    return hasUnmountedHistory || hasMultipleTurns;
+  }
+
+  function renderSearchProNudge() {
+    const canTryFree = state.longChatQuota ? !state.longChatQuota.locked : true;
+    const priceLabel = billing.formatPrice();
+    const banner = element("aside", "search-pro-nudge");
+    banner.setAttribute("role", "region");
+    banner.setAttribute("aria-label", locale === "zh" ? "全文检索升级提示" : "Full-history search");
+    banner.append(element("p", "search-pro-nudge-copy", canTryFree
+      ? (locale === "zh" ? "当前仅检索页面已显示内容；开启长对话模式可全文搜索已折叠历史。" : "Searching visible messages only; enable Long chat mode to search all loaded history.")
+      : (locale === "zh"
+        ? `当前仅检索页面已显示内容；买断 Pro${priceLabel ? `（${priceLabel}）` : ""}即可全文检索全部长对话历史。`
+        : `Searching visible messages only; get Pro${priceLabel ? ` (${priceLabel})` : ""} to search full long-chat history.`)));
+    const action = element("button", "secondary-button search-pro-nudge-cta", canTryFree
+      ? (locale === "zh" ? "免费开启全文搜索" : "Try full search free")
+      : (priceLabel ? (locale === "zh" ? `以 ${priceLabel} 解锁 Pro` : `Get Pro · ${priceLabel}`) : (locale === "zh" ? "解锁 Pro" : "Unlock Pro")));
+    action.type = "button";
+    action.addEventListener("click", () => {
+      if (canTryFree) void activateLongChatTrial(action);
+      else if (priceLabel) billing.startCheckout();
+      else billing.open("upgrade");
+    });
+    banner.append(action);
+    return banner;
+  }
+
+  function renderLongChatPrompt(snapshot) {
+    const quota = state.longChatQuota;
+    const canTryFree = quota ? !quota.locked : true;
+    const priceLabel = billing.formatPrice();
+    const banner = element("aside", "long-chat-prompt");
+    banner.setAttribute("role", "region");
+    banner.setAttribute("aria-label", locale === "zh" ? "长对话模式提示" : "Long conversation mode");
+
+    const header = element("div", "long-chat-prompt-header");
+    header.append(element("strong", "long-chat-prompt-title", canTryFree
+      ? (locale === "zh" ? "长对话内容可能随滚动折叠" : "Earlier messages may unload as you scroll")
+      : (locale === "zh" ? "今日免费长对话体验已用完" : "Daily free long-chat trial used")));
+    const close = element("button", "long-chat-prompt-close");
+    close.type = "button";
+    close.setAttribute("aria-label", locale === "zh" ? "暂不提示" : "Dismiss");
+    close.title = locale === "zh" ? "暂不提示" : "Dismiss";
+    const closeSvg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    closeSvg.setAttribute("viewBox", "0 0 24 24");
+    closeSvg.setAttribute("aria-hidden", "true");
+    const closePath = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    closePath.setAttribute("d", "M6 6l12 12M18 6 6 18");
+    closeSvg.appendChild(closePath);
+    close.appendChild(closeSvg);
+    close.addEventListener("click", () => {
+      if (snapshot.routeKey) state.dismissedLongChatPromptRoutes.add(snapshot.routeKey);
+      render();
+    });
+    header.append(close);
+
+    const copy = element("p", "long-chat-prompt-copy", canTryFree
+      ? (locale === "zh"
+        ? "免费开启本对话的「长对话模式」，保留已加载目录、全文搜索与屏外防卡顿（每日可免费体验 1 个长会话）。"
+        : "Try Long conversation mode free on this chat to keep loaded history, search all messages, and reduce lag (1 free chat per day).")
+      : (locale === "zh"
+        ? `一次买断 Pro${priceLabel ? `（${priceLabel}）` : ""}即可在所有长对话中无限使用，并解锁全部 11 个平台。`
+        : `Unlock unlimited long chats and all 11 platforms with a one-time Pro purchase${priceLabel ? ` (${priceLabel})` : ""}.`));
+
+    const actions = element("div", "long-chat-prompt-actions");
+    if (canTryFree) {
+      const tryButton = element("button", "settings-diagnostic-primary long-chat-prompt-cta", locale === "zh" ? "免费开启长对话模式" : "Try free on this chat");
+      tryButton.type = "button";
+      tryButton.addEventListener("click", () => { void activateLongChatTrial(tryButton); });
+      actions.append(tryButton);
+    } else {
+      const proButton = element("button", "settings-diagnostic-primary long-chat-prompt-cta", priceLabel
+        ? (locale === "zh" ? `以 ${priceLabel} 买断 Pro` : `Get Pro · ${priceLabel}`)
+        : (locale === "zh" ? "解锁 Polaris Pro" : "Unlock Polaris Pro"));
+      proButton.type = "button";
+      proButton.addEventListener("click", () => (priceLabel ? billing.startCheckout() : billing.open("upgrade")));
+      actions.append(proButton);
+    }
+
+    banner.append(header, copy, actions);
+    return banner;
+  }
+
+  function supportsIndexedSearch(snapshot) {
+    return Boolean(snapshot?.hasConversation && snapshot?.conversationIndex);
+  }
+
   function canSearchConversation(snapshot) {
-    return Boolean(snapshot?.conversationIndex && billingAllowsIndex(billing.getView())
+    return Boolean(snapshot?.conversationIndex && indexAllowedForSnapshot(snapshot)
       && normalizeHistoryMode(snapshot.config?.historyMode) === "loaded");
   }
 
@@ -1183,8 +1832,31 @@ export function initializeSidepanel() {
       const card = element("label", "index-mode-card");
       const input = document.createElement("input"); input.type = "radio"; input.name = "history-mode"; input.value = mode;
       input.dataset.settingsFocus = `history-${mode}`;
-      input.addEventListener("change", () => {
-        if (input.checked && mode === "loaded" && !billingAllowsIndex(billing.getView())) {
+      input.addEventListener("change", async () => {
+        if (input.checked && mode === "loaded" && !indexAllowedForSnapshot(state.snapshot)) {
+          if (state.longChatQuota && !state.longChatQuota.locked && state.routeKey) {
+            input.disabled = true;
+            try {
+              const res = await chrome.runtime.sendMessage({
+                type: "POLARIS_WINDOW_COMMAND",
+                command: "activate-long-chat-trial",
+                expectedTabId: state.sourceTabId,
+                expectedRouteKey: state.routeKey,
+                expectResult: true
+              });
+              input.disabled = false;
+              if (res?.ok) {
+                refreshLongChatQuota();
+                if (!state.snapshot?.config?.backfillConsent) {
+                  consent.hidden = false;
+                  consent.querySelector("button")?.focus({ preventScroll: true });
+                }
+                return;
+              }
+            } catch {
+              input.disabled = false;
+            }
+          }
           input.checked = false; billing.open(); return;
         }
         if (input.checked) {
@@ -1291,11 +1963,11 @@ export function initializeSidepanel() {
     currentTitle.title = currentTitle.textContent;
     section.querySelector(".index-current-status").textContent = indexStatusText(index);
     section.querySelectorAll('input[type="radio"]').forEach((input) => {
-      input.checked = input.value === (billingAllowsIndex(billing.getView()) ? normalizeHistoryMode(snapshot.config?.historyMode) : "default");
+      input.checked = input.value === (indexAllowedForSnapshot(snapshot) ? normalizeHistoryMode(snapshot.config?.historyMode) : "default");
       input.closest("label").classList.toggle("is-selected", input.checked);
     });
     const toggle = section.querySelector("[data-backfill-toggle]");
-    const inLongMode = normalizeHistoryMode(snapshot.config?.historyMode) === "loaded" && billingAllowsIndex(billing.getView());
+    const inLongMode = normalizeHistoryMode(snapshot.config?.historyMode) === "loaded" && indexAllowedForSnapshot(snapshot);
     toggle.hidden = !inLongMode;
     toggle.querySelector("input").checked = snapshot.config?.backfillConsent === "granted";
     const containmentToggle = section.querySelector("[data-render-containment-toggle]");
@@ -1333,9 +2005,14 @@ export function initializeSidepanel() {
   }
 
   function windowMarkerRenderItem(item) {
+    const pinned = isMarkerPinned(item.markerKey);
+    const activeOcc = state.markerQuery.trim() ? activeSearchOccurrence(state.snapshot) : null;
+    const isSearchCurrent = Boolean(activeOcc && activeOcc.kind === "maker" && activeOcc.key === item.key);
     return {
       ...item,
       isActive: Boolean(item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey),
+      isPinned: pinned,
+      isSearchCurrent,
       signature: JSON.stringify([
         item.type,
         item.title,
@@ -1345,7 +2022,9 @@ export function initializeSidepanel() {
         item.isExpanded,
         item.thumbnailSrc,
         item.imageCount,
-        item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey
+        item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey,
+        pinned,
+        isSearchCurrent
       ])
     };
   }
@@ -1399,7 +2078,8 @@ export function initializeSidepanel() {
       return;
     }
     const wasStreaming = button.classList.contains("is-streaming");
-    button.className = `maker-card maker-card-${item.type}${item.isExpanded ? " is-expanded" : ""}${item.isActive ? " is-active" : ""}`;
+    const pinned = Boolean(item.isPinned || isMarkerPinned(item.markerKey));
+    button.className = `maker-card maker-card-${item.type}${item.isExpanded ? " is-expanded" : ""}${item.isActive ? " is-active" : ""}${pinned ? " is-pinned" : ""}${item.isSearchCurrent ? " is-search-current" : ""}`;
     button.classList.toggle("is-streaming", wasStreaming);
     button.dataset.markerRenderKey = item.key;
     button.dataset.markerContentSignature = markerContentSignature(item);
@@ -1425,6 +2105,7 @@ export function initializeSidepanel() {
       remainder?.remove();
     }
     syncWindowMarkerThumbnail(button, item);
+    syncMarkerPinButton(button, ["ai", "user"].includes(item.type) ? item.markerKey : "", primaryText);
   }
 
   function renderMarker(item) {
@@ -1450,10 +2131,19 @@ export function initializeSidepanel() {
     button.addEventListener("click", () => {
       const itemType = button.dataset.itemType;
       if (itemType === "recognition") openContentRecognition();
-      if (itemType === "ai") send({ command: "jump-to-marker", markerKey: button.dataset.markerKey || "" });
+      if (itemType === "ai") {
+        send({ command: "jump-to-marker", markerKey: button.dataset.markerKey || "" });
+        recordPositiveAction("jump");
+      }
       if (itemType === "user") send({ command: "toggle-user-group", groupKey: button.dataset.groupKey || "" });
       if (itemType === "fold") send({ command: "toggle-fold-group", foldKey: button.dataset.foldKey || "" });
       if (itemType === "earlier") send({ command: "toggle-earlier-groups" });
+    });
+    button.addEventListener("keydown", (event) => {
+      if (event.key.toLowerCase() === "p" && button.dataset.markerKey && ["ai", "user"].includes(button.dataset.itemType)) {
+        event.preventDefault();
+        togglePinnedMarker(button.dataset.markerKey);
+      }
     });
     updateWindowMarker(button, item);
     return button;
@@ -1461,11 +2151,16 @@ export function initializeSidepanel() {
 
   function renderChapters(snapshot) {
     const retained = state.retainedReading;
+    const activeOcc = state.activeTab === "chapters" && state.chapterQuery.trim()
+      ? activeSearchOccurrence(snapshot)
+      : null;
     const view = chapterReader.update({
       conversationKey: `${state.sourceTabId}:${state.routeKey}:${snapshot.conversationIndex?.generation || "dom"}${retained ? `:retained:${retained.markerKey}` : ""}`,
       nodes: retained ? [retained] : state.treeChapters,
       preferredKey: retained?.markerKey || snapshot.activeMarkerKey,
       query: state.chapterQuery,
+      onlyPinned: state.chaptersOnlyPinned,
+      activeMatchKey: activeOcc?.markerKey || "",
       ready: Boolean(retained) || state.chaptersStatus === "ready" || !snapshot.hasConversation,
       virtualized: Boolean(snapshot.conversationIndex),
       contentRevision: snapshot.conversationIndex?.revision || 0
@@ -1558,6 +2253,20 @@ export function initializeSidepanel() {
       wrapper.append(line, input);
       displaySection.appendChild(wrapper);
     });
+    const launcherToggle = element("label", "index-backfill-toggle");
+    launcherToggle.dataset.launcherToggle = "true";
+    const launcherInput = document.createElement("input");
+    launcherInput.type = "checkbox";
+    launcherInput.dataset.settingsFocus = "showInPageLauncher";
+    launcherInput.checked = config.showInPageLauncher !== false;
+    launcherInput.addEventListener("change", () => send({ command: "update-config", patch: { showInPageLauncher: launcherInput.checked } }));
+    const launcherCopy = element("span", "index-mode-copy");
+    launcherCopy.append(
+      element("strong", "", locale === "zh" ? "显示页内快捷入口" : "Show in-page launcher"),
+      element("span", "", locale === "zh" ? "侧栏关闭时，在长对话右下角显示悬浮打开按钮" : "Show a floating button on long chats when the sidepanel is closed")
+    );
+    launcherToggle.append(launcherInput, launcherCopy);
+    displaySection.appendChild(launcherToggle);
     panel.appendChild(displaySection);
     const recognitionSection = element("section", "settings-section");
     recognitionSection.appendChild(element("h2", "settings-section-title", locale === "zh" ? "内容识别" : "Content recognition"));
@@ -1627,6 +2336,8 @@ export function initializeSidepanel() {
     panel.querySelectorAll('input[type="checkbox"][data-config-key]').forEach((input) => {
       input.checked = Boolean(config[input.dataset.configKey]?.[platform]);
     });
+    const launcherInput = panel.querySelector("[data-launcher-toggle] input");
+    if (launcherInput) launcherInput.checked = config.showInPageLauncher !== false;
     const selectedLevels = config.enabledLevelsByPlatform?.[platform] || [1, 2, 3];
     panel.querySelectorAll("[data-heading-level]").forEach((input) => {
       input.checked = selectedLevels.includes(Number(input.dataset.headingLevel));
@@ -1835,7 +2546,8 @@ export function initializeSidepanel() {
         state.retainedReading = null;
         document.querySelector(".index-notice")?.remove();
         cancelIndexedLocation();
-        state.markerQuery = ""; state.chapterQuery = ""; state.fullSearch = { key: "", items: [], total: 0, hasMore: false, loading: false };
+        state.markerQuery = ""; state.chapterQuery = ""; state.searchOccurrenceIndex = 0; state.chaptersOnlyPinned = false; state.searchScope = "all"; state.pinLimitRoute = "";
+        state.fullSearch = { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false };
         window.clearTimeout(searchTimer);
         if (changedConversation) resetVirtualMarkers();
         state.treeChapters = [];
@@ -1847,6 +2559,10 @@ export function initializeSidepanel() {
       state.sourceTabId = nextTabId;
       state.routeKey = message.snapshot.routeKey || "";
       state.snapshot = message.snapshot;
+      if (changedConversation) {
+        state.longChatQuota = null;
+        refreshLongChatQuota(state.routeKey);
+      }
       const platform = activePlatform(message.snapshot);
       if (message.snapshot.supportedRoute && platform && state.lastUsedPlatform !== platform.key) {
         state.lastUsedPlatform = platform.key;
@@ -1892,7 +2608,7 @@ export function initializeSidepanel() {
       onRedeem: () => billing.open("redeem") }
   });
   const releaseNotice = createSidepanelReleaseNotice({ document, chrome, locale, t, autoShowGate: onboarding.ready.then((shown) => !shown) });
-  void onboarding.ready.then((shown) => { if (!shown) void billing.initialPrompt(); });
+  loadLocalPreferences();
   render();
   startThemeObserver();
   startSourceObserver();

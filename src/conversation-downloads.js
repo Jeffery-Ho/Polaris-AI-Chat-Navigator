@@ -1,5 +1,7 @@
 const key = "polaris-conversation-downloads";
+const proActionsKey = "polaris-pro-actions";
 const dailyLimit = 3;
+const proActionDailyLimit = 1;
 
 function localDay(date) {
   return [date.getFullYear(), date.getMonth() + 1, date.getDate()].join("-");
@@ -149,5 +151,32 @@ export function createConversationDownloads({ chrome, getAccess, onQuotaChanged 
       return { ok: false, error: "export_failed" };
     }
   }
-  return { exportFile, getQuota };
+  async function consumeProAction(kind = "handoff") {
+    return serial(async () => {
+      const date = now();
+      const day = localDay(date);
+      const resetAt = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1).getTime();
+      const unlimited = (await getAccess()).fullAccess === true;
+      if (unlimited) {
+        return { ok: true, quota: { unlimited: true, used: 0, limit: proActionDailyLimit, remaining: null, resetAt } };
+      }
+      const stored = (await storage.get(proActionsKey))[proActionsKey];
+      const used = stored?.day === day ? Number(stored.used) || 0 : 0;
+      if (used >= proActionDailyLimit) {
+        return {
+          ok: false,
+          error: "export_limit_reached",
+          quota: { unlimited: false, used, limit: proActionDailyLimit, remaining: 0, resetAt }
+        };
+      }
+      const nextUsed = used + 1;
+      await storage.set({ [proActionsKey]: { day, used: nextUsed, lastKind: String(kind || "handoff") } });
+      return {
+        ok: true,
+        quota: { unlimited: false, used: nextUsed, limit: proActionDailyLimit, remaining: Math.max(0, proActionDailyLimit - nextUsed), resetAt }
+      };
+    });
+  }
+
+  return { exportFile, getQuota, consumeProAction };
 }
