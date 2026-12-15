@@ -337,7 +337,7 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
 
   function open({ automatic = false } = {}) {
     if (dialog?.open) return;
-    const steps = platformChoice && platformChoice.getView()?.tier !== "pro" ? [...STEP_KEYS, "pro", "choose"] : STEP_KEYS;
+    const steps = [...STEP_KEYS];
     const view = platformChoice?.getView();
     const currentPlatform = platformChoice?.getCurrentPlatform?.();
     let choiceSelection = view?.platforms?.length ? [...view.platforms]
@@ -653,10 +653,7 @@ export function createSidepanelOnboarding({ document, chrome, locale, t, platfor
       return false;
     }
     if (seen >= ONBOARDING_VERSION || dismissedInSession) return false;
-    await platformChoice?.ready;
-    pending = true;
-    showPending();
-    return true;
+    return false;
   })();
 
   return { ready, open: () => open() };

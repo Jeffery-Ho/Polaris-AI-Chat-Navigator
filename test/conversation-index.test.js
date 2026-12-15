@@ -127,3 +127,35 @@ test("incremental outline caching and soft rich-record compaction preserve headi
     index.dispose();
   }
 });
+
+test("search supports role filter, per-occurrence snippets, and messageIds selection export", async () => {
+  const index = createConversationIndex();
+  try {
+    await index.upsertMessages([
+      message("u1", "alpha first question about alpha", "user"),
+      message("a1", "## Section One\n\nalpha appears once and alpha appears twice here", "assistant"),
+      message("u2", "unrelated question", "user")
+    ]);
+    const allRes = await index.search("alpha");
+    assert.equal(allRes.total, 2);
+    assert.equal(allRes.totalOccurrences, 4);
+    assert.equal(allRes.items[0].snippets.length, 2);
+    assert.equal(allRes.items[1].snippets.length, 2);
+
+    const userOnly = await index.search("alpha", { role: "user" });
+    assert.equal(userOnly.total, 1);
+    assert.equal(userOnly.items[0].markerKey, "index:u1");
+    assert.equal(userOnly.totalOccurrences, 2);
+
+    const aiOnly = await index.search("alpha", { role: "assistant" });
+    assert.equal(aiOnly.total, 1);
+    assert.equal(aiOnly.items[0].markerKey, "index:a1");
+
+    const partialExport = index.exportConversation("Selected", { messageIds: ["a1"] });
+    assert.equal(partialExport.scope, "selection");
+    assert.equal(partialExport.messages.length, 1);
+    assert.equal(partialExport.messages[0].role, "assistant");
+  } finally {
+    index.dispose();
+  }
+});

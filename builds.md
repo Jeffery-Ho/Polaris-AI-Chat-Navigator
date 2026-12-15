@@ -4,9 +4,25 @@
 
 - Record each code or documentation change with the next build number (an integer from 1 to 999). Set `version_name` to `x.y.z(build)` in `manifest.build.json`.
 - During development, documentation changes and small UI fixes may keep `version`. Significant bug fixes increment patch, regular features increment minor, and architectural changes or major features increment major.
-- Treat the Chrome, Edge and Firefox packages produced by a release as store candidates. Use one shared numeric `version` greater than the highest version already uploaded to any target store, including pending submissions. Compare the numeric components in order.
-- If the candidate version already meets that requirement, keep it. Otherwise advance at least patch for a small fix (for example, published `1.6.10` → candidate `1.6.11`). Incrementing only the build in `version_name` does not qualify as a store update.
+- Treat the Chrome, Edge and Firefox packages produced by a release as store candidates. Use one shared numeric `version` strictly greater than the highest `version` previously uploaded to Chrome Web Store, Edge Add-ons, or Firefox AMO—including published versions, pending reviews, rejected submissions, and saved store drafts. Compare the numeric components in order.
+- Chrome Web Store and Microsoft Edge Add-ons reject any upload whose `manifest.json` `version` matches or is lower than an already-uploaded package (for example, `1.10.0(486)` cannot be re-uploaded to replace `1.10.0`). Incrementing only the build number in `version_name` does not qualify as a store update; always advance at least patch (e.g. `1.10.0` → `1.10.1`) alongside the next `build` before packaging a replacement ZIP.
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
+- A store release is not complete until the changes on `hos-mbp14` are committed, merged into `main` (running `Offline acceptance` and publishing the `Latest` GitHub Release `v<version>-build.<build>` with `Polaris-AI.zip` so the website ZIP download updates), and synced to `polaris-landing` (`site-version.json`, `index.html`, `zh/index.html`, release notes, and ECS deployment).
+
+## 487
+- Date: 2026-12-15
+- Version: 1.10.1
+- Summary: Merge the separate Body search filter into unified All / You / AI / Pinned indexed message-body search in standard mode, update store-safe short/detailed listing copy, add Chrome/Edge store monotonic-version rules to `builds.md`, `CLAUDE.md`, and `store-listing.md`, and bump the shared store version to `1.10.1(487)` for store re-upload compliance.
+
+## 486
+- Date: 2026-12-14
+- Version: 1.10.0
+- Summary: Upgrade the in-page launcher card with the Polaris brand wordmark and live chat metrics, add search scope pills and occurrence-level prev/next navigation, preserve chapter reader paragraph anchors across resize/updates, add per-route Maker/chapter pinning (Free limit 3/chat) with Pro pinned-only export, daily Handoff/PDF trial with unlimited Pro unlock, standard-mode search conversion prompt, and a milestone rating nudge.
+
+## 485
+- Date: 2026-12-14
+- Version: 1.9.2
+- Summary: Optimize store listing descriptions, remove blocking cold-start onboarding/platform prompts in favor of auto-binding the first two visited platforms, add an optional in-page sidepanel launcher capsule, and add a 1-chat/day free long-conversation mode trial with an inline unloaded-history banner.
 
 ## 484
 - Date: 2026-12-10

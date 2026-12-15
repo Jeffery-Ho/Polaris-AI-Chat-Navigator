@@ -258,3 +258,132 @@ test('export limit dialog shows lifetime price, supports direct checkout and det
     assert.equal(upgrades, 1);
   } finally { s.dom.window.close(); }
 });
+
+test('toolbar exposes one-click Handoff, PDF print view, and pinned-only scope toggle', async () => {
+  const s = setup();
+  const openedDocs = [];
+  const blobs = [];
+  let positiveActions = 0;
+  let lastReadOptions = null;
+  const dom2 = new JSDOM('<body></body>', { pretendToBeVisual: true });
+  const { window: win } = dom2;
+  const doc = win.document;
+  const copied = [];
+  win.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+  win.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new win.Event('close')); };
+  Object.defineProperty(win.navigator, 'clipboard', { value: { writeText: async (text) => copied.push(text) } });
+  win.Blob = class MockBlob { constructor(parts) { this.content = parts.join(''); } };
+  win.URL.createObjectURL = (blob) => { blobs.push(blob); return 'blob:pdf-print'; };
+  win.URL.revokeObjectURL = () => {};
+  win.open = (url) => {
+    openedDocs.push(url);
+    return {
+      addEventListener(event, fn) { if (event === 'load') fn(); },
+      print() { openedDocs.push('printed'); }
+    };
+  };
+  const control = createSidepanelConversationExport({
+    document: doc,
+    locale: 'zh',
+    appName: 'Polaris',
+    hasUnlimitedExports: () => true,
+    onPositiveAction: () => { positiveActions += 1; },
+    onQuota: async () => ({ locked: false }),
+    onDownload: async () => ({ ok: true }),
+    onRead: async (opts) => { lastReadOptions = opts; return { ...sample, scope: opts?.pinnedOnly ? 'selection' : 'complete' }; }
+  });
+  doc.body.append(control.element);
+  control.update({ key: 'chat-pinned', enabled: true, complete: true, pinnedCount: 2 });
+  try {
+    const scopeBtn = doc.querySelector('.conversation-scope-button');
+    assert.equal(scopeBtn.hidden, false);
+    assert.match(scopeBtn.textContent, /2/);
+    scopeBtn.click();
+    assert.equal(scopeBtn.getAttribute('aria-pressed'), 'true');
+
+    doc.querySelector('.conversation-handoff-button').click(); await settle();
+    assert.equal(lastReadOptions.pinnedOnly, true);
+    assert.match(copied[0], /精选对话记录/);
+    assert.equal(positiveActions, 1);
+
+    doc.querySelector('.conversation-pdf-button').click(); await settle();
+    assert.equal(openedDocs[0], 'blob:pdf-print');
+    assert.equal(openedDocs[1], 'printed');
+    assert.match(blobs[0].content, /@media print/);
+    assert.equal(positiveActions, 2);
+
+    // Failed fallback download does not count as positive export or claim print success
+    win.open = () => null;
+    const failControl = createSidepanelConversationExport({
+      document: doc,
+      locale: 'zh',
+      appName: 'Polaris',
+      hasUnlimitedExports: () => true,
+      onPositiveAction: () => { positiveActions += 1; },
+      onQuota: async () => ({ locked: false }),
+      onDownload: async () => ({ ok: false, error: 'export_limit_reached' }),
+      onRead: async () => sample
+    });
+    doc.body.append(failControl.element);
+    failControl.update({ key: 'chat-pdf-fail', enabled: true, complete: true });
+    failControl.element.querySelector('.conversation-pdf-button').click(); await settle();
+    assert.match(failControl.element.querySelector('.conversation-export-status').textContent, /次数已用完/);
+    assert.equal(positiveActions, 2);
+  } finally {
+    s.dom.window.close();
+    dom2.window.close();
+  }
+});
+
+test('Free users get 1 daily Handoff/PDF trial before Pro upgrade prompt and pinned-only export gates to Pro', async () => {
+  const dom = new JSDOM('<body></body>', { pretendToBeVisual: true });
+  const { window: win } = dom;
+  const doc = win.document;
+  const copied = [];
+  let checkouts = 0;
+  let used = 0;
+  win.HTMLDialogElement.prototype.showModal = function () { this.setAttribute('open', ''); };
+  win.HTMLDialogElement.prototype.close = function () { this.removeAttribute('open'); this.dispatchEvent(new win.Event('close')); };
+  Object.defineProperty(win.navigator, 'clipboard', { value: { writeText: async (text) => copied.push(text) } });
+  const control = createSidepanelConversationExport({
+    document: doc,
+    locale: 'zh',
+    appName: 'Polaris',
+    hasUnlimitedExports: () => false,
+    getPriceLabel: () => '¥42',
+    onCheckout: () => { checkouts += 1; },
+    onUpgrade: () => {},
+    onConsumeProAction: async () => {
+      if (used >= 1) return { ok: false, error: 'export_limit_reached' };
+      used += 1;
+      return { ok: true };
+    },
+    onQuota: async () => ({ locked: false }),
+    onDownload: async () => ({ ok: true }),
+    onRead: async () => sample
+  });
+  doc.body.append(control.element);
+  control.update({ key: 'chat-free', enabled: true, complete: true, pinnedCount: 2 });
+  try {
+    // 1. Clicking pinned-only toggle as Free opens Pro paywall directly with checkout CTA
+    doc.querySelector('.conversation-scope-button').click();
+    let prompt = doc.querySelector('.conversation-export-limit[open]');
+    assert.ok(prompt);
+    assert.match(prompt.textContent, /仅星标/);
+    prompt.querySelector('.conversation-export-save').click();
+    assert.equal(checkouts, 1);
+
+    // 2. First Handoff succeeds
+    doc.querySelector('.conversation-handoff-button').click(); await settle();
+    assert.equal(copied.length, 1);
+
+    // 3. Second Handoff/PDF is blocked with tailored Pro prompt and checkout CTA
+    doc.querySelector('.conversation-handoff-button').click(); await settle();
+    prompt = doc.querySelector('.conversation-export-limit[open]');
+    assert.ok(prompt);
+    assert.match(prompt.textContent, /今日免费续聊上下文体验已用完/);
+    assert.match(prompt.textContent, /¥42/);
+    prompt.querySelector('.conversation-export-save').click();
+    assert.equal(checkouts, 2);
+  } finally { dom.window.close(); }
+});

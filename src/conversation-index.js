@@ -38,10 +38,19 @@ export function normalizeIndexedText(value) {
 
 // Compute offsets only for returned hits, rather than retaining an offset per
 // character for every message in a potentially very large conversation.
-export function indexedSnippet(text, query) {
+export function indexedSnippet(text, query, occurrenceIndex = 0) {
   const normalized = normalizeIndexedText(text);
   const needle = normalizeIndexedText(query);
-  const hit = normalized.indexOf(needle);
+  let hit = needle ? normalized.indexOf(needle) : -1;
+  if (hit >= 0 && occurrenceIndex > 0) {
+    let cursor = hit;
+    for (let index = 0; index < occurrenceIndex; index++) {
+      const next = normalized.indexOf(needle, cursor + needle.length);
+      if (next < 0) break;
+      hit = next;
+      cursor = next;
+    }
+  }
   if (!needle || !matchesSearch(query, text)) return [{ text: text.slice(0, 160), match: false }];
   const offsets = [];
   let value = "";
@@ -465,26 +474,32 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
     return { items, chapters, targets, recognitionHintGroups };
   }
 
-  async function search(query, { signal, offset = 0, limit = 100 } = {}) {
+  async function search(query, { signal, offset = 0, limit = 100, role = "all", maxSnippetsPerMessage = 8 } = {}) {
     const needle = normalizeIndexedText(query);
     const items = [];
     let total = 0;
+    let totalOccurrences = 0;
     let budgetStart = performance.now();
     for (const id of order) {
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const record = records.get(id);
+      if ((role === "user" || role === "assistant") && record.role !== role) continue;
       if (needle && matchesSearch(needle, record.searchText)) {
+        let count = 0; let cursor = 0;
+        while ((cursor = record.searchText.indexOf(needle, cursor)) >= 0) { count++; cursor += needle.length; }
+        const occurrences = Math.max(1, count);
+        totalOccurrences += occurrences;
         if (total >= offset && items.length < limit) {
-          let count = 0; let cursor = 0;
-          while ((cursor = record.searchText.indexOf(needle, cursor)) >= 0) { count++; cursor += needle.length; }
+          const snippetCount = Math.min(occurrences, maxSnippetsPerMessage);
+          const snippets = Array.from({ length: snippetCount }, (_, occIndex) => indexedSnippet(record.text, needle, occIndex));
           items.push({ key: `index:${id}`, markerKey: `index:${id}`, type: "result", role: record.role,
-            title: record.text.slice(0, 80), parts: indexedSnippet(record.text, needle), count: Math.max(1, count) });
+            title: record.text.slice(0, 80), parts: snippets[0], snippets, count: occurrences });
         }
         total++;
       }
       if (performance.now() - budgetStart > 8) { await yieldTask(); budgetStart = performance.now(); }
     }
-    return { items, total, hasMore: offset + items.length < total, revision };
+    return { items, total, totalOccurrences, hasMore: offset + items.length < total, revision };
   }
 
   return {
@@ -494,9 +509,11 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       return record ? { markerKey: `index:${id}`, sourceKey: `index:${id}`, parentKey: "", title: title || record.text.slice(0, 80),
         contents: record.blocks.map((block) => ({ type: "block", text: blockText(block, imagePlaceholder), ast: block })) } : null;
     },
-    exportConversation(scope) {
+    exportConversation(scope, { messageIds } = {}) {
       if (phase !== "complete" || order.some((id) => !records.get(id)?.fingerprint)) return null;
-      return { title, scope: scope === "loaded" || coverage !== "complete" ? "loaded" : "complete", messages: order.map((id) => {
+      const allowed = messageIds ? new Set(messageIds) : null;
+      const ids = allowed ? order.filter((id) => allowed.has(id)) : order;
+      return { title, scope: allowed ? "selection" : (scope === "loaded" || coverage !== "complete" ? "loaded" : "complete"), messages: ids.map((id) => {
         const { role, markdown, text, blocks } = records.get(id);
         return { role, markdown, text, blocks };
       }) };

@@ -1,5 +1,10 @@
 const RELEASE_NOTES = Object.freeze([
   {
+    version: "1.10.0",
+    en: { title: "Quick in-page launcher, scoped search, and pinned handoff", changes: ["Added a draggable Polaris pill on supported chats showing live turn, section, and memory metrics, plus a Preferences toggle.", "Added scope filters (You / AI / Pinned) and occurrence navigation (< 1 / N >), paragraph-anchored Outline scrolling, and Free daily 1-chat long conversation trial.", "Added per-chat pinning (up to 3/chat on Free) with Pro pinned-only exports, daily Handoff/PDF trial with unlimited Pro unlock, and printable PDF layout."] },
+    zh: { title: "页内快捷入口、范围检索与星标续聊上线", changes: ["支持在长对话右下角显示可拖拽的 Polaris 悬浮入口，实时呈现问答、章节与长对话优化数据，可在偏好设置中开关。", "新增提问/回答/星标筛选（均支持搜页面正文）、逐条匹配步进（< 1 / N >）、大纲段落锚点稳固防跳动，以及 Free 每日 1 次长对话模式免费体验。", "支持按对话星标（Free 每对话限 3 个，Pro 无限）、每日 1 次一键续聊上下文或打印另存为 PDF 体验，买断 Pro 解锁无限使用与「★ 仅星标」局部导出。"] }
+  },
+  {
     version: "1.9.0",
     en: { title: "Streamlined onboarding and Pro checkout", changes: ["Polaris now uses a clear Free + one-time lifetime Pro model with no trial confusion.", "Shorter onboarding with a side-by-side Pro comparison and faster checkout from the header, platform switcher, and export prompts."] },
     zh: { title: "新手引导与 Pro 买断体验升级", changes: ["统一采用 Free 免费版 + Pro 一次买断模式，清晰无续费。", "精简新手引导并加入 Pro 对比卡片，支持从顶栏、受限平台与导出弹窗更快捷地解锁 Pro。"] }

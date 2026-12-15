@@ -40,6 +40,8 @@ pnpm test      # node --test (jsdom); package tests read dist/, so build first
 Follow the [version and build rules](builds.md#build-rule) when choosing the shared store version and incrementing the build.
 
 - Add an entry at the top of `builds.md` (English) and `changelog.md` (Chinese).
+- Chrome Web Store and Edge Add-ons reject re-uploading any numeric `version` already uploaded (published, pending, rejected, or saved draft); always increment `version` (at least patch, e.g. `1.10.0` → `1.10.1`) alongside `build` before repackaging a replacement store ZIP.
+- Every release must also merge `hos-mbp14` into `main` so `.github/workflows/release.yml` publishes the `Latest` GitHub Release (`Polaris-AI.zip` used by the website download button) and sync `polaris-landing` (`softwareVersion`, release notes, and ECS deployment).
 - User-visible features also get a `src/release-notes.js` entry.
 
 ## Verification

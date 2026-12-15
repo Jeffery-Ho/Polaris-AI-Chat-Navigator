@@ -92,7 +92,7 @@ test("DOM indexes virtualize file labels and user thumbnails without claiming co
     assert.match(s.win.document.querySelector(".maker-attachments").textContent, /history.md/);
     assert.equal(s.win.document.querySelector(".maker-thumb").src, "https://cdn.test/upload.png");
     assert.equal(s.win.document.querySelector(".index-list-status"), null);
-    assert.equal(s.win.document.querySelector(".window-search input").placeholder, "Search Makers");
+    assert.equal(s.win.document.querySelector(".window-search input").placeholder, "Search page messages");
     s.win.HTMLDialogElement.prototype.showModal = function () { this.open = true; };
     s.win.document.querySelector(".maker-thumb").click();
     const preview = s.win.document.querySelector("dialog.polaris-image-viewer[open]");
@@ -1292,26 +1292,24 @@ test("search location respects reduced motion", async () => {
   } finally { s.dom.window.close(); }
 });
 
-test("first launch shows onboarding instead of the release notice and help reopens it", async () => {
+test("first launch skips automatic blocking onboarding while help reopens it", async () => {
   const s = await boot("sidepanel", { openChapters: false, onboardingSeen: false });
   try {
     await new Promise((resolve) => setTimeout(resolve, 0));
     const doc = s.win.document;
-    const dialog = doc.querySelector(".onboarding-dialog[open]");
-    assert.ok(dialog);
-    assert.equal(doc.querySelector(".release-notice-dialog"), null);
-    assert.equal(dialog.querySelector(".onboarding-title").textContent, "支持 11 个 AI 平台");
-    dialog.querySelector(".onboarding-close").click();
-    assert.equal(doc.querySelector(".onboarding-dialog"), null);
-    assert.deepEqual(s.writes.at(-1), { "polaris-onboarding-version": 1, "polaris-release-notice-version": "0.66.0" });
+    assert.equal(doc.querySelector(".onboarding-dialog[open]"), null);
 
     doc.querySelector(".window-settings-button").click();
     doc.querySelector('[data-settings-destination="help"]').click();
     const reopen = doc.querySelector('[data-settings-focus="onboarding"]');
     assert.equal(reopen.textContent, "查看引导");
     reopen.click();
-    assert.ok(doc.querySelector(".onboarding-dialog[open]"));
-    doc.querySelector(".onboarding-skip").click();
+    const dialog = doc.querySelector(".onboarding-dialog[open]");
+    assert.ok(dialog);
+    assert.equal(dialog.querySelector(".onboarding-title").textContent, "支持 11 个 AI 平台");
+    dialog.querySelector(".onboarding-close").click();
+    assert.equal(doc.querySelector(".onboarding-dialog"), null);
+    assert.deepEqual(s.writes.at(-1), { "polaris-onboarding-version": 1, "polaris-release-notice-version": "0.66.0" });
   } finally { s.dom.window.close(); }
 });
 
@@ -1497,7 +1495,7 @@ test("global conversation export lives in the content area and works while focus
   } finally { s.dom.window.close(); }
 });
 
-test("支持网站的顶部平台图标可操作，刷新保留菜单，未选平台提供免费更换入口", async () => {
+test("支持网站的顶部平台图标可操作，刷新保留菜单，已满 2 个未选平台提供免费更换入口", async () => {
   const s = await boot("sidepanel", { openChapters: false });
   try {
     const doc = s.win.document;
@@ -1634,5 +1632,203 @@ test("indexed maker rows distinguish mounted vs retained-only availability and e
     assert.equal(containmentToggle.querySelector("input").checked, false);
     containmentToggle.querySelector("input").click();
     assert.equal(s.commands.findLast(message => message.command === "update-config").patch.renderContainment, true);
+
+    const launcherToggle = doc.querySelector("[data-launcher-toggle]");
+    assert.ok(launcherToggle);
+    assert.equal(launcherToggle.querySelector("input").checked, true);
+    launcherToggle.querySelector("input").click();
+    assert.equal(s.commands.findLast(message => message.command === "update-config").patch.showInPageLauncher, false);
+    s.send({ type: "POLARIS_WINDOW_STATE", tabId: 7, snapshot: { ...s.snapshot, config: { showInPageLauncher: true } } });
+    assert.equal(launcherToggle.querySelector("input").checked, true);
+  } finally { s.dom.window.close(); }
+});
+
+test("search scope pills, occurrence stepper, maker pinning, and rating nudge work end-to-end", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        markerItems: [
+          { key: "user-1", groupKey: "g1", type: "user", title: "First prompt", preview: "First prompt", isExpanded: true },
+          { key: "ai-first", markerKey: "first", groupKey: "g1", type: "ai", title: "First section", preview: "First section" },
+          { key: "ai-second", markerKey: "second", groupKey: "g1", type: "ai", title: "Second section", preview: "Second section" }
+        ]
+      }
+    });
+    assert.equal(doc.querySelector(".window-search select"), null);
+    assert.equal(doc.querySelector(".window-search input").placeholder, "搜索 Maker");
+    assert.equal(doc.querySelector('.search-scope-pill[data-search-scope="body"]'), null, "Body scope is merged into standard All / You / AI search");
+
+    // Scope filtering by user/ai
+    doc.querySelector('.search-scope-pill[data-search-scope="user"]').click();
+    assert.ok(doc.querySelectorAll(".maker-card-user").length > 0);
+    assert.equal(doc.querySelectorAll(".maker-card-ai").length, 0);
+
+    // Pin a marker and filter by pinned
+    doc.querySelector('.search-scope-pill[data-search-scope="all"]').click();
+    const firstAi = doc.querySelector(".maker-card-ai");
+    assert.ok(firstAi);
+    firstAi.querySelector(".maker-pin-button").click();
+    assert.ok(firstAi.classList.contains("is-pinned"));
+    doc.querySelector('.search-scope-pill[data-search-scope="pinned"]').click();
+    assert.equal(doc.querySelectorAll(".maker-card").length, 1);
+
+    // Search occurrence stepper
+    doc.querySelector('.search-scope-pill[data-search-scope="all"]').click();
+    const searchInput = doc.querySelector(".window-search input");
+    searchInput.value = "First";
+    searchInput.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    const navCount = doc.querySelector(".search-nav-count");
+    assert.ok(navCount);
+    assert.match(navCount.textContent, /^1 \/ 2$/);
+    doc.querySelector('[data-search-nav="next"]').click();
+    assert.equal(doc.querySelector(".search-nav-count").textContent, "2 / 2");
+
+    // Positive actions trigger rating nudge after 10 jumps and allow dismiss
+    searchInput.value = "";
+    searchInput.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    for (let i = 0; i < 10; i++) doc.querySelector(".maker-card-ai").click();
+    const nudge = doc.querySelector(".rating-nudge");
+    assert.ok(nudge);
+    assert.ok(nudge.querySelector("a.rating-nudge-cta")?.href);
+    nudge.querySelector(".rating-nudge-close").click();
+    assert.equal(doc.querySelector(".rating-nudge"), null);
+    assert.equal(doc.querySelector("button.maker-card button, button.maker-card [role='button']"), null, "no nested interactive controls inside button makers");
+  } finally { s.dom.window.close(); }
+});
+
+test("indexed pinned filter shows empty status, keyboard p toggles pin, and clicking retained row opens Outline directly", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    const origSend = s.win.chrome.runtime.sendMessage;
+    const sent = [];
+    s.win.chrome.runtime.sendMessage = async (msg) => {
+      sent.push(msg);
+      if (msg.command === "search-conversation") {
+        return { generation: "g2", items: [{ key: "index:a1", markerKey: "index:a1", type: "result", role: "assistant", title: "Retained Heading", parts: [{ text: "正文", match: true }] }], total: 1, hasMore: false };
+      }
+      if (msg.command === "read-retained-message") {
+        return { ok: true, generation: "g2", chapter: { markerKey: msg.markerKey, sourceKey: msg.markerKey, parentKey: "", title: "Retained Heading", contents: [{ type: "block", text: "Retained body", html: "<p>Retained body</p>" }] } };
+      }
+      return origSend(msg);
+    };
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        config: { historyMode: "loaded", backfillConsent: "declined" },
+        conversationIndex: { source: "dom", generation: "g2", phase: "complete", count: 2, revision: 1 },
+        markerItems: [
+          { key: "index:u1", markerKey: "index:u1", groupKey: "index:u1", type: "user", title: "Old Q", preview: "Old Q", isExpanded: true, retainedOnly: true },
+          { key: "index:a1:0:0", markerKey: "index:a1:0:0", groupKey: "index:u1", type: "ai", title: "Retained Heading", preview: "Retained Heading", level: 2, retainedOnly: true }
+        ]
+      }
+    });
+
+    // Empty pinned scope shows status copy in indexed mode and searches standard page bodies via All/You/AI without a separate Body pill
+    assert.equal(doc.querySelector('.search-scope-pill[data-search-scope="body"]'), null);
+    doc.querySelector('.search-scope-pill[data-search-scope="pinned"]').click();
+    assert.match(doc.querySelector(".index-list-status")?.textContent || "", /星标/);
+
+    // Keyboard 'p' pins row without nested interactive controls
+    doc.querySelector('.search-scope-pill[data-search-scope="all"]').click();
+    const row = doc.querySelector('[data-marker-render-key="index:a1:0:0"]');
+    row.dispatchEvent(new s.win.KeyboardEvent("keydown", { key: "p", bubbles: true }));
+    assert.ok(row.classList.contains("is-pinned"));
+
+    // Clicking retained-only row opens Outline via read-retained-message without a failed jump-to-marker command
+    doc.querySelector('[data-marker-render-key="index:a1:0:0"]').click();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    assert.equal(sent.some((m) => m.command === "jump-to-marker"), false);
+    assert.equal(sent.some((m) => m.command === "read-retained-message"), true);
+    assert.match(doc.querySelector(".retained-reading")?.textContent || "", /Retained body/);
+
+    // Standard mode with DOM index searches page message bodies directly via All / You / AI without a separate Body pill
+    doc.querySelector(".retained-reading-back")?.click();
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        config: { historyMode: "default" },
+        conversationIndex: { source: "dom", generation: "g2", phase: "complete", count: 2, revision: 2 },
+        markerItems: [
+          { key: "index:u1", markerKey: "index:u1", groupKey: "index:u1", type: "user", title: "Q", preview: "Q", isExpanded: true },
+          { key: "index:a1:0:0", markerKey: "index:a1:0:0", groupKey: "index:u1", type: "ai", title: "A", preview: "A", level: 2 }
+        ]
+      }
+    });
+    assert.equal(doc.querySelector('.search-scope-pill[data-search-scope="body"]'), null);
+    doc.querySelector('.search-scope-pill[data-search-scope="assistant"]').click();
+    const navInput = doc.querySelector(".window-search input");
+    assert.equal(navInput.placeholder, "搜索页面正文");
+    navInput.value = "正文";
+    navInput.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 220));
+    const standardSearch = sent.findLast((m) => m.command === "search-conversation");
+    assert.equal(standardSearch?.role, "assistant");
+    assert.match(doc.querySelector(".index-list-status")?.textContent || "", /页面内 1 条消息匹配/);
+  } finally { s.dom.window.close(); }
+});
+
+test("Free pin limit (>=4th) and standard-mode long chat search surface Pro conversion prompts", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    const origSend = s.win.chrome.runtime.sendMessage;
+    const freeView = { available: true, tier: "free", fullAccess: false, platforms: ["chatgpt"], price: { currency: "cny", amount: 4200 } };
+    const calls = [];
+    s.win.chrome.runtime.sendMessage = async (msg) => {
+      calls.push(msg);
+      if (msg.type === "POLARIS_BILLING" && msg.action === "get") return { ok: true, view: freeView };
+      if (msg.type === "POLARIS_BILLING" && msg.action === "long-chat-quota") return { ok: true, quota: { locked: false, active: false } };
+      return origSend(msg);
+    };
+    s.send({ type: "POLARIS_BILLING_UPDATED", view: freeView });
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        markerItems: [
+          { key: "u1", groupKey: "g1", type: "user", title: "U1", preview: "U1", isExpanded: true },
+          { key: "m1", markerKey: "m1", groupKey: "g1", type: "ai", title: "M1", preview: "M1" },
+          { key: "u2", groupKey: "g2", type: "user", title: "U2", preview: "U2", isExpanded: true },
+          { key: "m2", markerKey: "m2", groupKey: "g2", type: "ai", title: "M2", preview: "M2" },
+          { key: "u3", groupKey: "g3", type: "user", title: "U3", preview: "U3", isExpanded: true },
+          { key: "m3", markerKey: "m3", groupKey: "g3", type: "ai", title: "M3", preview: "M3" },
+          { key: "u4", groupKey: "g4", type: "user", title: "U4", preview: "U4", isExpanded: true },
+          { key: "m4", markerKey: "m4", groupKey: "g4", type: "ai", title: "M4", preview: "M4" }
+        ]
+      }
+    });
+
+    // Pin 3 items succeeds; 4th triggers .pin-limit-prompt
+    for (const mk of ["m1", "m2", "m3"]) {
+      doc.querySelector(`[data-marker-render-key="${mk}"] .maker-pin-button`).click();
+    }
+    assert.equal(doc.querySelectorAll(".maker-card.is-pinned").length, 3);
+    assert.equal(doc.querySelector(".pin-limit-prompt"), null);
+
+    doc.querySelector('[data-marker-render-key="m4"] .maker-pin-button').click();
+    const pinPrompt = doc.querySelector(".pin-limit-prompt");
+    assert.ok(pinPrompt);
+    assert.match(pinPrompt.textContent, /3 个重点/);
+    assert.match(pinPrompt.textContent, /¥42/);
+
+    // Standard mode search in longer chat shows .search-pro-nudge and activates long-chat trial
+    const input = doc.querySelector(".window-search input");
+    input.value = "M1";
+    input.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    const searchNudge = doc.querySelector(".search-pro-nudge");
+    assert.ok(searchNudge);
+    searchNudge.querySelector(".search-pro-nudge-cta").click();
+    assert.equal(calls.some((c) => c.command === "activate-long-chat-trial"), true);
   } finally { s.dom.window.close(); }
 });

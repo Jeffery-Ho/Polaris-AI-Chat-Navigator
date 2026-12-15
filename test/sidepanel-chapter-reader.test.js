@@ -205,3 +205,57 @@ test("copy feedback appears outside the icon menu and is cleared on suspend", as
     assert.equal(tip.isConnected, false);
   } finally { s.dom.window.close(); }
 });
+
+test("reader supports chapter pinning, onlyPinned filter, scrollToChapter highlight, and resize anchor preservation", async () => {
+  const pinned = new Set();
+  const s = setup({
+    isPinned: (key) => pinned.has(key),
+    onTogglePin: (key) => { if (pinned.has(key)) pinned.delete(key); else pinned.add(key); }
+  });
+  try {
+    s.document.querySelector('.chapter-node-dot[data-key="c"]').click();
+    s.click("星标章节");
+    assert.equal(pinned.has("c"), true);
+    s.update({ onlyPinned: true, activeMatchKey: "c" });
+    assert.deepEqual([...s.reader.element.querySelectorAll('.chapter-node-title')].map((el) => el.dataset.key), ["c"]);
+    assert.ok(s.reader.element.querySelector('.chapter-pin-badge'));
+    assert.ok(s.reader.element.querySelector('.chapter-node-row.is-search-current'));
+    s.reader.scrollToChapter("c");
+    assert.equal(s.document.activeElement?.dataset?.key, "c");
+
+    s.click("乙");
+    await settle();
+    const anchorNode = s.reader.element.querySelector('[data-anchor-key="c:p:0"]');
+    anchorNode.getBoundingClientRect = () => ({ top: 180, bottom: 280, height: 100 });
+    Object.defineProperty(s.dom.window, "scrollY", { value: 400, writable: true, configurable: true });
+    const scrolled = [];
+    s.dom.window.scrollTo = (x, y) => { scrolled.push(typeof x === "object" ? x.top : y); };
+    s.dom.window.dispatchEvent(new s.dom.window.Event("scroll"));
+    anchorNode.getBoundingClientRect = () => ({ top: 240, bottom: 360, height: 120 });
+    s.dom.window.dispatchEvent(new s.dom.window.Event("resize"));
+    await settle();
+    assert.ok(scrolled.length >= 1);
+  } finally { s.dom.window.close(); }
+});
+
+test("virtualized reader repaints pinned badge and activeMatchKey immediately on update", () => {
+  const pinned = new Set();
+  const s = setup({
+    isPinned: (key) => pinned.has(key),
+    onTogglePin: (key) => { if (pinned.has(key)) pinned.delete(key); else pinned.add(key); }
+  });
+  try {
+    const vNodes = [
+      { markerKey: "v1", sourceKey: "v1", parentKey: "", title: "Virtual One", contents: [{ type: "block", text: "Body 1", html: "<p>Body 1</p>" }] },
+      { markerKey: "v2", sourceKey: "v2", parentKey: "", title: "Virtual Two", contents: [{ type: "block", text: "Body 2", html: "<p>Body 2</p>" }] }
+    ];
+    s.update({ conversationKey: "virtual", nodes: vNodes, preferredKey: "v1", virtualized: true, contentRevision: 1 });
+    assert.equal(s.reader.element.querySelector(".chapter-pin-badge"), null);
+
+    pinned.add("v2");
+    s.update({ conversationKey: "virtual", nodes: vNodes, preferredKey: "v1", virtualized: true, contentRevision: 1, activeMatchKey: "v2" });
+    const node2 = s.reader.element.querySelector('[data-anchor-key="v2"]');
+    assert.ok(node2.querySelector(".chapter-pin-badge"));
+    assert.ok(node2.querySelector(".chapter-node-row.is-search-current"));
+  } finally { s.dom.window.close(); }
+});

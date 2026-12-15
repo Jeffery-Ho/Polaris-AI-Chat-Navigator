@@ -765,3 +765,28 @@ test("ChatGPT image generation answers show one image Maker per image despite st
     } finally { s.invalidate(); s.win.close(); }
   }
 });
+
+test("DOM mode selectedMarkerKeys partial export preserves both user prompt and assistant reply", async () => {
+  const html = `<main>
+    <article data-message-author-role="user" data-message-id="u1"><div data-message-author-role="user">First prompt</div></article>
+    <article data-message-author-role="assistant" data-message-id="a1"><div class="markdown"><h2>First answer heading</h2><p>First reply body</p></div></article>
+    <article data-message-author-role="user" data-message-id="u2"><div data-message-author-role="user">Second prompt</div></article>
+    <article data-message-author-role="assistant" data-message-id="a2"><div class="markdown"><h2>Second answer heading</h2><p>Second reply body</p></div></article>
+  </main>`;
+  const s = await bootPackagedContent({ savedConfig: { historyMode: "default" }, html });
+  try {
+    await s.inject();
+    await new Promise((resolve) => setTimeout(resolve, 160));
+    const snapshot = s.messages.findLast((message) => message.type === "POLARIS_CONTENT_STATE")?.snapshot;
+    const secondHeading = snapshot.markerItems.find((item) => item.type === "ai" && item.title === "Second answer heading");
+    assert.ok(secondHeading);
+    const exported = await new Promise((resolve) => {
+      for (const listener of s.runtime.listeners) {
+        listener({ type: "POLARIS_WINDOW_COMMAND", command: "get-conversation-export", selectedMarkerKeys: [secondHeading.markerKey], expectResult: true }, {}, resolve);
+      }
+    });
+    assert.equal(exported.ok, true);
+    assert.deepEqual(Array.from(exported.messages, (m) => m.role), ["user", "assistant"]);
+    assert.match(exported.messages[1].text, /Second reply body/);
+  } finally { s.invalidate(); s.win.close(); }
+});

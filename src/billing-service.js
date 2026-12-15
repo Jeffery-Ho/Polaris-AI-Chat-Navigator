@@ -303,10 +303,13 @@ export function createBillingService({ storage, fetch: request = globalThis.fetc
     }),
     rememberPlatform: key => serial(async () => {
       await initialize();
-      if (platformKeys.has(key)) {
-        data.recentPlatforms = [key, ...(data.recentPlatforms || []).filter(value => value !== key)].slice(0, 2);
-        await save();
+      if (!platformKeys.has(key)) return view();
+      data.recentPlatforms = [key, ...(data.recentPlatforms || []).filter(value => value !== key)].slice(0, 2);
+      const currentPlatforms = (data.platforms || []).filter(value => platformKeys.has(value));
+      if (!currentPlatforms.includes(key) && currentPlatforms.length < 2) {
+        data.platforms = [...currentPlatforms, key];
       }
+      await save();
       return view();
     })
   };

@@ -1,6 +1,8 @@
 import { showImagePreview } from "./image-preview.js";
 import { billingAllowsIndex, billingAllowsPlatform } from "./billing-access.js";
 import { createContentLifecycle } from "./content-lifecycle.js";
+import { createInPageLauncher } from "./in-page-launcher.js";
+import { normalizedQuotaRouteKey } from "./long-chat-quota.js";
 import { createDOMIndexController } from "./dom-index-controller.js";
 import { createRenderContainment } from "./render-containment.js";
 import { normalizeHistoryMode } from "./history-mode.js";
@@ -382,6 +384,7 @@ export function initializeContent() {
     // "" until the user decides; only "granted" enables automatic backfill.
     backfillConsent: "",
     renderContainment: false,
+    showInPageLauncher: true,
     maxVisible: QUEUE_MAX_VISIBLE,
     maxVisibleUserGroups: 20,
     foldThreshold: 20,
@@ -497,6 +500,14 @@ export function initializeContent() {
     renderSnapshot: (snapshot) => render(snapshot, { suppressMarkerMotion: true })
   });
   const locateFlash = createLocateFlash({ window, onReport: (outcome) => recordDiagnosticEvent("locate_flash", { outcome }) });
+  const inPageLauncher = isTopLevelFrame() ? createInPageLauncher({
+    window,
+    chrome,
+    locale,
+    onOpen: () => chrome.runtime.sendMessage({ type: "POLARIS_OPEN_SIDEPANEL" }),
+    onDismiss: () => mergeWindowConfigPatch({ showInPageLauncher: false }),
+    onOpenFallback: () => showCopyToast(locale === "zh" ? "请点击浏览器右上角 Polaris 图标打开侧边栏" : "Click the Polaris icon in the browser toolbar to open the sidepanel")
+  }) : null;
   const flashLocated = (element, resolve) => {
     // Keep the scroll anchor precise, but tint its entire assistant reply.
     const replyFor = (target) => {
@@ -561,8 +572,43 @@ export function initializeContent() {
     }
   });
   let billingView = null;
+  let longChatTrialRoute = "";
+  let longChatTrialActive = false;
+  let longChatQuotaRequest = 0;
+
+  function currentLongChatRouteKey() {
+    return normalizedQuotaRouteKey(window.location.href);
+  }
+
+  function refreshLongChatTrial({ consume = false } = {}) {
+    if (!isTopLevelFrame() || !isExtensionContextValid()) return Promise.resolve(false);
+    const route = currentLongChatRouteKey();
+    if (!route) {
+      longChatTrialRoute = "";
+      longChatTrialActive = false;
+      return Promise.resolve(false);
+    }
+    const request = ++longChatQuotaRequest;
+    const action = consume ? "long-chat-consume" : "long-chat-quota";
+    return Promise.resolve(chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action, routeKey: route })).then((result) => {
+      if (request !== longChatQuotaRequest || route !== currentLongChatRouteKey()) return false;
+      longChatTrialRoute = route;
+      longChatTrialActive = Boolean(result?.ok && result?.quota?.active);
+      if (isExtensionContextValid()) {
+        configureConversationIndex();
+        publishWindowSnapshot();
+      }
+      return longChatTrialActive;
+    }).catch(() => false);
+  }
+
+  function isLongChatTrialActiveForCurrentRoute() {
+    const route = currentLongChatRouteKey();
+    return Boolean(route && route === longChatTrialRoute && longChatTrialActive);
+  }
+
   function configureConversationIndex() {
-    const retainLoaded = billingAllowsIndex(billingView) && state.config.historyMode === "loaded";
+    const retainLoaded = billingAllowsIndex(billingView, isLongChatTrialActiveForCurrentRoute()) && state.config.historyMode === "loaded";
     const enabled = isTopLevelFrame() && billingAllowsPlatform(billingView, currentPlatformKey())
       && currentPlatformKey() !== "default";
     conversationIndex.configure(enabled, { retainLoaded, backfill: retainLoaded && state.config.backfillConsent === "granted" });
@@ -754,6 +800,7 @@ export function initializeContent() {
 
     state.isExtensionContextInvalidated = true;
     conversationIndex.dispose();
+    inPageLauncher?.dispose();
     renderContainment.dispose();
     locateFlash.cancel();
     lifecycle.dispose();
@@ -809,6 +856,7 @@ export function initializeContent() {
     if (settings instanceof HTMLElement && settings.dataset.pageTheme !== theme) {
       settings.dataset.pageTheme = theme;
     }
+    inPageLauncher?.update({ theme });
     syncConversationReading();
   }
 
@@ -1608,6 +1656,7 @@ export function initializeContent() {
   }
 
   function clearNonConversationPageState() {
+    inPageLauncher?.update?.({ allowed: false, hasConversation: false, headingCount: 0 });
     closeReleaseNoticeForNonConversation();
     closeExplosionOverlay();
     dismissPreview?.();
@@ -1727,6 +1776,7 @@ export function initializeContent() {
     result.historyMode = normalizeHistoryMode(config?.historyMode ?? config?.chatgptHistoryMode);
     result.backfillConsent = ["granted", "declined"].includes(config?.backfillConsent) ? config.backfillConsent : "";
     result.renderContainment = Boolean(config?.renderContainment);
+    result.showInPageLauncher = config?.showInPageLauncher !== false;
     if ((Number(config && config.configVersion) || 1) < 2) {
       result.enabledLevelsByPlatform.xiaohongshu = normalizeEnabledLevels(
         [...result.enabledLevelsByPlatform.xiaohongshu, 4],
@@ -1793,7 +1843,8 @@ export function initializeContent() {
       && first.isControlMinimized === second.isControlMinimized
       && first.historyMode === second.historyMode
       && first.backfillConsent === second.backfillConsent
-      && first.renderContainment === second.renderContainment;
+      && first.renderContainment === second.renderContainment
+      && first.showInPageLauncher === second.showInPageLauncher;
   }
 
   function hasSyncStorage() {
@@ -3755,9 +3806,10 @@ export function initializeContent() {
       key: user.markerKey,
       user,
       headings: [],
+      assistantContainers: [],
       hasAssistantMessage: false
     }]));
-    const orphanGroup = { key: "orphan", user: null, headings: [] };
+    const orphanGroup = { key: "orphan", user: null, headings: [], assistantContainers: [] };
     const assistantToUser = new Map();
     let currentUser = null;
 
@@ -3776,10 +3828,14 @@ export function initializeContent() {
       }
       assistantToUser.set(entry.element, currentUser);
       if (currentUser) {
-        groupsByKey.get(currentUser.markerKey).hasAssistantMessage = true;
+        const group = groupsByKey.get(currentUser.markerKey);
+        group.hasAssistantMessage = true;
+        group.assistantContainers.push(entry.element);
         if (entry.element.textContent?.trim() || entry.element.querySelector("img, video, audio, canvas, iframe")) {
-          groupsByKey.get(currentUser.markerKey).hasReplyContent = true;
+          group.hasReplyContent = true;
         }
+      } else {
+        orphanGroup.assistantContainers.push(entry.element);
       }
     });
 
@@ -5249,6 +5305,7 @@ export function initializeContent() {
       config: JSON.parse(JSON.stringify(state.config)),
       hasConversation: Boolean(indexed?.items.length || state.markerSourceContainers.length > 0),
       conversationIndex: conversationIndex.snapshot(),
+      longChatTrialActive: isLongChatTrialActiveForCurrentRoute(),
       conversationAwaiting: conversationIndex.awaitingConversation(),
       conversationLoading: conversationReading(),
       conversationStalled: conversationReadingState(conversationIndex.snapshot()).stalled,
@@ -5412,18 +5469,42 @@ export function initializeContent() {
     if (message.expectedRouteKey && message.expectedRouteKey !== currentRouteKey()) return { ok: false, reason: "source-changed" };
     if (message.generation && message.generation !== conversationIndex.snapshot()?.generation) return { ok: false, reason: "source-changed" };
     if (!billingAllowsPlatform(billingView, currentPlatformKey())) return { ok: false, reason: "platform-required" };
-    if (!billingAllowsIndex(billingView) && message.command === "search-conversation") return { ok: false, reason: "pro-required" };
-    if (!billingAllowsIndex(billingView) && message.command === "read-retained-message") return { ok: false, reason: "pro-required" };
-    if (message.command === "search-conversation") return conversationIndex.search(String(message.query || ""), { offset: Number(message.offset) || 0 });
+    if (!billingAllowsIndex(billingView, isLongChatTrialActiveForCurrentRoute()) && message.command === "read-retained-message") return { ok: false, reason: "pro-required" };
+    if (message.command === "search-conversation") {
+      if (!conversationIndex.enabled()) return { ok: false, reason: "unavailable" };
+      if (!billingAllowsIndex(billingView, isLongChatTrialActiveForCurrentRoute()) && state.config.historyMode === "loaded") return { ok: false, reason: "pro-required" };
+      return conversationIndex.search(String(message.query || ""), { offset: Number(message.offset) || 0, role: String(message.role || "all") });
+    }
     if (message.command === "get-conversation-export") {
+      const selectedKeys = Array.isArray(message.selectedMarkerKeys) && message.selectedMarkerKeys.length
+        ? new Set(message.selectedMarkerKeys.map(String))
+        : null;
       if (conversationIndex.enabled() && conversationIndex.snapshot()?.count) {
-        const data = conversationIndex.exportConversation();
+        let messageIds = null;
+        if (selectedKeys) {
+          const outline = conversationIndex.outline(state.config);
+          const selectedMessageSet = new Set();
+          for (const key of selectedKeys) {
+            const target = outline.targets.get(key);
+            if (target?.messageId) selectedMessageSet.add(target.messageId);
+            else if (key.startsWith("index:")) {
+              const id = key.split(":")[1];
+              if (id) selectedMessageSet.add(id);
+            }
+          }
+          messageIds = [...selectedMessageSet];
+        }
+        const data = conversationIndex.exportConversation(undefined, messageIds ? { messageIds } : undefined);
         return data ? { ok: true, ...data, url: currentRouteKey() } : { ok: false, reason: "not-ready" };
       }
       const snapshot = collectMarkerRenderSnapshot();
-      const data = collectDOMConversation({ document, containers: snapshot.assistantContainers,
-        users: snapshot.markerGroups.flatMap((group) => group.user ? [group.user] : []),
-        title: document.title, url: currentRouteKey() });
+      const selectedGroups = selectedKeys
+        ? snapshot.markerGroups.filter((group) => (group.user && selectedKeys.has(group.user.markerKey))
+          || group.headings.some((heading) => selectedKeys.has(markerKeyForHeading(heading))))
+        : snapshot.markerGroups;
+      const containers = selectedKeys ? selectedGroups.flatMap((group) => group.assistantContainers || []) : snapshot.assistantContainers;
+      const users = selectedGroups.flatMap((group) => group.user ? [group.user] : []);
+      const data = collectDOMConversation({ document, containers, users, title: document.title, url: currentRouteKey() });
       return { ok: Boolean(data.messages.length), ...data };
     }
     if (message.command === "get-index-chapter") {
@@ -5435,9 +5516,16 @@ export function initializeContent() {
     }
     if (message.command === "retry-conversation-index") return conversationIndex.retry().then(() => ({ ok: true }));
     if (message.command === "resume-conversation-backfill") {
-      if (!billingAllowsIndex(billingView)) return { ok: false, reason: "pro-required" };
+      if (!billingAllowsIndex(billingView, isLongChatTrialActiveForCurrentRoute())) return { ok: false, reason: "pro-required" };
       void conversationIndex.backfill({ resume: true });
       return { ok: true };
+    }
+    if (message.command === "activate-long-chat-trial") {
+      return refreshLongChatTrial({ consume: true }).then((active) => {
+        if (!active) return { ok: false, reason: "limit-reached" };
+        mergeWindowConfigPatch({ historyMode: "loaded", ...(message.backfillConsent ? { backfillConsent: message.backfillConsent } : {}) });
+        return { ok: true };
+      });
     }
     if (message.command === "rebuild-conversation-index") return conversationIndex.rebuild().then(() => ({ ok: conversationIndex.snapshot()?.phase === "complete" }));
     if (message.command === "read-retained-message") {
@@ -5460,6 +5548,7 @@ export function initializeContent() {
       });
     }
     if (message.command === "request-state") {
+      void refreshLongChatTrial();
       configureConversationIndex();
       publishWindowSnapshot();
       return;
@@ -5538,7 +5627,10 @@ export function initializeContent() {
       if (message?.type === "POLARIS_BILLING_UPDATED") {
         billingView = message.view;
         render();
+      } else if (message?.type === "POLARIS_SIDEPANEL_STATUS") {
+        inPageLauncher?.setSidepanelOpen(Boolean(message.open));
       } else if (message?.type === "POLARIS_WINDOW_REQUEST_STATE") {
+        void refreshLongChatTrial();
         configureConversationIndex();
         if (!state.awaitingRouteDom && state.markerSourceContainers.length === 0) {
           render();
@@ -5619,13 +5711,16 @@ export function initializeContent() {
     configureConversationIndex();
     syncConversationReading();
 
+    const launcherEnabled = state.config.showInPageLauncher !== false;
     if (!billingAllowsPlatform(billingView, currentPlatformKey())) {
+      inPageLauncher?.update({ allowed: false, hasConversation: false, headingCount: 0, enabled: launcherEnabled });
       removeNavigationRoot();
       publishWindowSnapshot();
       return;
     }
 
     if (!isSupportedRoute()) {
+      inPageLauncher?.update({ allowed: false, hasConversation: false, headingCount: 0, enabled: launcherEnabled });
       clearNonConversationPageState();
       publishWindowSnapshot();
       return;
@@ -5638,6 +5733,7 @@ export function initializeContent() {
     ];
 
     if (!renderSnapshot.hasConversation) {
+      inPageLauncher?.update({ allowed: true, hasConversation: false, headingCount: 0, enabled: launcherEnabled });
       clearNonConversationPageState();
       publishWindowSnapshot();
       return;
@@ -5648,12 +5744,23 @@ export function initializeContent() {
       markerGroups,
       metrics
     } = renderSnapshot;
+    const root = getRoot();
+    updatePageTheme(root);
+    const indexStats = conversationIndex.enabled() ? conversationIndex.snapshot() : null;
+    inPageLauncher?.update({
+      allowed: true,
+      hasConversation: true,
+      headingCount: headings.length,
+      turnCount: markerGroups.filter((group) => Boolean(group.user)).length,
+      retainedCount: conversationIndex.retaining() ? Number(indexStats?.count) || 0 : 0,
+      offscreenCount: renderContainment.appliedCount(),
+      theme: root.dataset.pageTheme || "light",
+      enabled: launcherEnabled
+    });
     syncUserMarkerExpansion(markerGroups);
     const filteredGroups = filteredMarkerGroups(markerGroups);
     const { groups: visibleGroups, earlierUserGroupCount } = limitedMarkerGroups(filteredGroups);
 
-    const root = getRoot();
-    updatePageTheme(root);
     getReleaseNoticeOverlay(root);
 
     updateHeaderOffset(root);
@@ -5842,6 +5949,7 @@ export function initializeContent() {
     }
 
     state.routeKey = nextRouteKey;
+    void refreshLongChatTrial();
     recordDiagnosticEvent("route_change", { source: "route-bridge" });
     if (!isSupportedRoute()) {
       clearNonConversationPageState();
@@ -6465,10 +6573,24 @@ export function initializeContent() {
     registerWindowBridge();
     try {
       void Promise.resolve(chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "access" })).then(result => {
-        if (result?.ok && result.view && isExtensionContextValid()) { billingView = result.view; render(); }
+        if (result?.ok && result.view && isExtensionContextValid()) {
+          billingView = result.view;
+          const platformKey = currentPlatformKey();
+          if (platformKey !== "default" && billingView?.available && billingView.tier === "free"
+            && !billingView.platforms?.includes(platformKey) && (billingView.platforms?.length || 0) < 2) {
+            void Promise.resolve(chrome.runtime.sendMessage({ type: "POLARIS_BILLING", action: "remember-platform", platform: platformKey })).then((updated) => {
+              if (updated?.ok && updated.view && isExtensionContextValid()) {
+                billingView = updated.view;
+                render();
+              }
+            }).catch(() => {});
+          }
+          render();
+        }
       }).catch(() => {});
     } catch { /* Licensing is unavailable while the extension context restarts. */ }
     state.routeKey = currentRouteKey();
+    void refreshLongChatTrial();
     try {
       await cleanupLegacyMakerSnapshots({ storage: chrome.storage.local });
     } catch (error) {

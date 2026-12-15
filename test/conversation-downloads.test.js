@@ -134,3 +134,29 @@ test("quota stays responsive while a browser Save As dialog is open", async () =
   assert.equal((await request).error, "export_failed");
   assert.equal((await quota()).remaining, 3);
 });
+
+test("Free pro-action quota allows 1 daily handoff/pdf action, blocks repeat until midnight, and integrates billing handler", async () => {
+  const { env } = fixture();
+  const api = createConversationDownloads({ chrome: env.chrome, getAccess: async () => ({ fullAccess: ["pro", "trial"].includes(env.tier) }), now: () => env.date });
+  const handle = createBillingMessageHandler({ chrome: env.chrome, service: { getView: async () => ({}) }, conversationDownloads: api });
+  const trusted = { id: "polaris", url: "chrome-extension://polaris/sidepanel.html" };
+
+  assert.deepEqual(await handle({ action: "pro-action-consume", kind: "handoff" }, { id: "polaris", url: "https://chatgpt.com/c/1" }), { ok: false });
+
+  const first = await handle({ action: "pro-action-consume", kind: "handoff" }, trusted);
+  assert.equal(first.ok, true);
+  assert.equal(first.quota.remaining, 0);
+
+  const second = await handle({ action: "pro-action-consume", kind: "pdf" }, trusted);
+  assert.equal(second.ok, false);
+  assert.equal(second.error, "export_limit_reached");
+
+  env.date = new Date(2026, 11, 2, 0, 1);
+  const nextDay = await handle({ action: "pro-action-consume", kind: "pdf" }, trusted);
+  assert.equal(nextDay.ok, true);
+
+  env.tier = "pro";
+  const proRes = await handle({ action: "pro-action-consume", kind: "handoff" }, trusted);
+  assert.equal(proRes.ok, true);
+  assert.equal(proRes.quota.unlimited, true);
+});

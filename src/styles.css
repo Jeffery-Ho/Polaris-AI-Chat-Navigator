@@ -1823,7 +1823,8 @@ html.gpt-paragraph-nav--dragging * {
   .gpt-paragraph-nav__explosion-overlay,
   .gpt-paragraph-nav__explosion-overlay *,
   .gpt-paragraph-nav__copy-toast,
-  .gpt-paragraph-nav__marker-notice {
+  .gpt-paragraph-nav__marker-notice,
+  #polaris-sidepanel-launcher {
     transition-duration: 0.01ms !important;
     animation-duration: 0.01ms !important;
     scroll-behavior: auto !important;
@@ -1833,4 +1834,150 @@ html.gpt-paragraph-nav--dragging * {
   .gpt-paragraph-nav__marker--ai.is-streaming .gpt-paragraph-nav__preview {
     animation: none !important;
   }
+}
+
+#polaris-sidepanel-launcher[data-page-theme="dark"] {
+  color-scheme: dark;
+  --polaris-bg: #1a1918;
+  --polaris-bg-subtle: #2b2a28;
+  --polaris-bg-muted: #33312e;
+  --polaris-bg-elevated: #222120;
+  --polaris-text: #f3f1ed;
+  --polaris-text-secondary: #c4c0b8;
+  --polaris-text-tertiary: #9a958c;
+  --polaris-border: #3a3835;
+  --polaris-border-strong: #514e49;
+  --polaris-accent: var(--polaris-clay-300);
+  --polaris-accent-hover: #f0b093;
+  --polaris-accent-foreground: #271812;
+  --polaris-accent-subtle: #35251f;
+  --polaris-accent-text: var(--polaris-clay-300);
+  --polaris-focus: var(--polaris-clay-300);
+  --polaris-overlay: rgba(0, 0, 0, 0.64);
+}
+
+#polaris-sidepanel-launcher,
+#polaris-sidepanel-launcher * {
+  box-sizing: border-box;
+}
+
+#polaris-sidepanel-launcher {
+  position: fixed;
+  right: 16px;
+  bottom: 84px;
+  z-index: 2147483646;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 4px;
+  border: 1px solid var(--polaris-border);
+  border-radius: 999px;
+  background: var(--polaris-bg-elevated);
+  color: var(--polaris-text);
+  font: 500 12px/1 var(--polaris-font);
+  letter-spacing: normal;
+  text-transform: none;
+  touch-action: none;
+  user-select: none;
+  cursor: grab;
+}
+
+#polaris-sidepanel-launcher.is-dragging,
+#polaris-sidepanel-launcher.is-dragging button {
+  cursor: grabbing !important;
+}
+
+#polaris-sidepanel-launcher button {
+  appearance: none;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: none;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+#polaris-sidepanel-launcher button:focus-visible {
+  outline: 2px solid var(--polaris-focus);
+  outline-offset: 2px;
+}
+
+.polaris-launcher-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 4px 8px 4px 6px;
+  border-radius: 999px;
+  transition: background 140ms ease;
+}
+
+.polaris-launcher-open:hover {
+  background: var(--polaris-bg-muted);
+}
+
+.polaris-launcher-icon {
+  display: block;
+  width: 20px;
+  height: 20px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  box-shadow: none;
+  flex-shrink: 0;
+  border-radius: 5px;
+  object-fit: contain;
+}
+
+.polaris-launcher-brand {
+  font-family: "Polaris Lora", Georgia, serif;
+  font-size: 14px;
+  font-weight: 600;
+  font-style: italic;
+  font-synthesis: none;
+  letter-spacing: -0.03em;
+  line-height: 1;
+  color: var(--polaris-text);
+}
+
+.polaris-launcher-metrics {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: var(--polaris-accent-subtle);
+  color: var(--polaris-accent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.polaris-launcher-dismiss {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 999px;
+  color: var(--polaris-text-secondary);
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.polaris-launcher-dismiss svg {
+  display: block;
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+}
+
+.polaris-launcher-dismiss:hover {
+  background: var(--polaris-bg-muted);
+  color: var(--polaris-text);
 }
