@@ -5471,8 +5471,7 @@ export function initializeContent() {
     if (!billingAllowsPlatform(billingView, currentPlatformKey())) return { ok: false, reason: "platform-required" };
     if (!billingAllowsIndex(billingView, isLongChatTrialActiveForCurrentRoute()) && message.command === "read-retained-message") return { ok: false, reason: "pro-required" };
     if (message.command === "search-conversation") {
-      if (!conversationIndex.enabled()) return { ok: false, reason: "unavailable" };
-      if (!billingAllowsIndex(billingView, isLongChatTrialActiveForCurrentRoute()) && state.config.historyMode === "loaded") return { ok: false, reason: "pro-required" };
+      if (!conversationIndex.enabled() || !conversationIndex.snapshot()?.count) return { ok: false, reason: "unavailable" };
       return conversationIndex.search(String(message.query || ""), { offset: Number(message.offset) || 0, role: String(message.role || "all") });
     }
     if (message.command === "get-conversation-export") {

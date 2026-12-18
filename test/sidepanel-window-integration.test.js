@@ -1832,3 +1832,146 @@ test("Free pin limit (>=4th) and standard-mode long chat search surface Pro conv
     assert.equal(calls.some((c) => c.command === "activate-long-chat-trial"), true);
   } finally { s.dom.window.close(); }
 });
+
+test("failed search-conversation falls back to local Maker matching instead of stalling on empty results", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    const origSend = s.win.chrome.runtime.sendMessage;
+    s.win.chrome.runtime.sendMessage = async (msg) => {
+      if (msg.command === "search-conversation") {
+        return { ok: false, reason: "pro-required" };
+      }
+      return origSend(msg);
+    };
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        config: { historyMode: "loaded", backfillConsent: "declined" },
+        conversationIndex: { source: "dom", generation: "g3", phase: "complete", count: 2, revision: 1 },
+        markerItems: [
+          { key: "index:u1", markerKey: "index:u1", groupKey: "index:u1", type: "user", title: "Alpha Question", preview: "Alpha Question", isExpanded: true },
+          { key: "index:a1:0:0", markerKey: "index:a1:0:0", groupKey: "index:u1", type: "ai", title: "Polaris Search Guide", preview: "Polaris Search Guide", level: 2 }
+        ]
+      }
+    });
+
+    const input = doc.querySelector(".window-search input");
+    input.value = "Polaris";
+    input.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    assert.equal(doc.querySelector(".search-nav-count")?.textContent, "1 / 1");
+    assert.match(doc.querySelector(".index-list-status")?.textContent || "", /1 个 Maker 匹配/);
+    assert.equal(doc.querySelectorAll(".maker-list > .maker-card").length, 1);
+  } finally { s.dom.window.close(); }
+});
+
+test("clearing a failed search retries indexed search and stepping occurrences switches array snippets", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    const origSend = s.win.chrome.runtime.sendMessage;
+    let searchCalls = 0;
+    s.win.chrome.runtime.sendMessage = async (msg) => {
+      if (msg.command === "search-conversation") {
+        searchCalls += 1;
+        if (searchCalls === 1) return { ok: false, reason: "source-changed" };
+        return {
+          generation: "g4",
+          total: 1,
+          totalOccurrences: 2,
+          hasMore: false,
+          items: [{
+            key: "index:a1",
+            markerKey: "index:a1",
+            type: "result",
+            role: "assistant",
+            title: "First Polaris and second Polaris",
+            count: 2,
+            parts: [{ text: "First ", match: false }, { text: "Polaris", match: true }],
+            snippets: [
+              [{ text: "First ", match: false }, { text: "Polaris", match: true }],
+              [{ text: "Second ", match: false }, { text: "Polaris", match: true }]
+            ]
+          }]
+        };
+      }
+      return origSend(msg);
+    };
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        config: { historyMode: "default", backfillConsent: "declined" },
+        conversationIndex: { source: "dom", generation: "g4", phase: "complete", count: 2, revision: 1 },
+        markerItems: [
+          { key: "index:a1:0:0", markerKey: "index:a1:0:0", groupKey: "index:u1", type: "ai", title: "Polaris Guide", preview: "Polaris Guide", level: 2 }
+        ]
+      }
+    });
+
+    const input1 = doc.querySelector(".window-search input");
+    input1.value = "Polaris";
+    input1.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    assert.match(doc.querySelector(".index-list-status")?.textContent || "", /1 个 Maker 匹配/);
+
+    doc.querySelector(".clear-search").click();
+    const input2 = doc.querySelector(".window-search input");
+    input2.value = "Polaris";
+    input2.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    assert.equal(searchCalls, 2);
+    assert.equal(doc.querySelector(".search-nav-count")?.textContent, "1 / 2");
+    assert.equal(doc.querySelector(".index-result-snippet")?.textContent, "First Polaris");
+
+    doc.querySelector('[data-search-nav="next"]').click();
+    assert.equal(doc.querySelector(".search-nav-count")?.textContent, "2 / 2");
+    assert.equal(doc.querySelector(".index-result-snippet")?.textContent, "Second Polaris");
+  } finally { s.dom.window.close(); }
+});
+
+test("TOC search matches local Makers instead of querying an empty conversationIndex (count 0)", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    const origSend = s.win.chrome.runtime.sendMessage;
+    let searchCalls = 0;
+    s.win.chrome.runtime.sendMessage = async (msg) => {
+      if (msg.command === "search-conversation") {
+        searchCalls += 1;
+        return { generation: "g5", total: 0, totalOccurrences: 0, hasMore: false, items: [] };
+      }
+      return origSend(msg);
+    };
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        platform: "gemini",
+        config: { historyMode: "default", backfillConsent: "declined" },
+        conversationIndex: { source: "dom", generation: "g5", phase: "complete", count: 0, revision: 1 },
+        markerItems: [
+          { key: "user-1", markerKey: "user-1", groupKey: "group-1", type: "user", title: "Gemini prompt", preview: "Gemini prompt", isExpanded: true },
+          { key: "h-1", markerKey: "h-1", groupKey: "group-1", type: "ai", title: "Polaris TOC Heading", preview: "Polaris TOC Heading", level: 2 }
+        ]
+      }
+    });
+
+    const input = doc.querySelector(".window-search input");
+    input.value = "Polaris";
+    input.dispatchEvent(new s.win.Event("input", { bubbles: true }));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+
+    assert.equal(searchCalls, 0);
+    assert.equal(doc.querySelector(".search-nav-count")?.textContent, "1 / 1");
+    assert.match(doc.querySelector(".index-list-status")?.textContent || "", /1 个 Maker 匹配/);
+    assert.equal(doc.querySelectorAll(".maker-list > .maker-card").length, 1);
+  } finally { s.dom.window.close(); }
+});

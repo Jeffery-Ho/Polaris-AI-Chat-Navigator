@@ -80,7 +80,7 @@ export function initializeSidepanel() {
     searchOccurrenceIndex: 0,
     pinnedByRoute: {},
     positiveActions: { jumps: 0, exports: 0, dismissedAt: 0 },
-    fullSearch: { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false },
+    fullSearch: { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false, failed: false },
     chapterQuery: "",
     chaptersStatus: "idle",
     treeChapters: [],
@@ -474,6 +474,12 @@ export function initializeSidepanel() {
     showIndexNotice(response?.reason, { markerKey });
   }
 
+  function resetFullSearch() {
+    window.clearTimeout(searchTimer);
+    searchTimer = 0;
+    state.fullSearch = { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false, failed: false };
+  }
+
   function requestFullSearch(append = false) {
     const index = state.snapshot?.conversationIndex;
     if (!supportsIndexedSearch(state.snapshot) || !state.markerQuery.trim()) return;
@@ -482,7 +488,7 @@ export function initializeSidepanel() {
     if (!append && state.fullSearch.key === key) return;
     const offset = append ? state.fullSearch.items.length : 0;
     if (!append) state.searchOccurrenceIndex = 0;
-    state.fullSearch = { ...state.fullSearch, key, loading: true, ...(append ? {} : { items: [], total: 0, totalOccurrences: 0, hasMore: false }) };
+    state.fullSearch = { ...state.fullSearch, key, loading: true, failed: false, ...(append ? {} : { items: [], total: 0, totalOccurrences: 0, hasMore: false }) };
     window.clearTimeout(searchTimer);
     const query = state.markerQuery;
     const route = state.routeKey; const tab = state.sourceTabId;
@@ -490,12 +496,18 @@ export function initializeSidepanel() {
       try {
         const result = await chrome.runtime.sendMessage({ type: "POLARIS_WINDOW_COMMAND", command: "search-conversation", query, offset, role,
           expectedTabId: tab, expectedRouteKey: route, generation: index.generation, expectResult: true });
-        if (state.fullSearch.key !== key || state.routeKey !== route || state.sourceTabId !== tab || state.snapshot?.conversationIndex?.generation !== result?.generation) return;
+        if (state.fullSearch.key !== key || state.routeKey !== route || state.sourceTabId !== tab) return;
+        if (result?.generation !== undefined && state.snapshot?.conversationIndex?.generation !== result.generation) return;
+        if (!Array.isArray(result?.items)) {
+          state.fullSearch = { ...state.fullSearch, key, loading: false, failed: !append };
+          render();
+          return;
+        }
         state.fullSearch = { key, items: append ? [...state.fullSearch.items, ...result.items] : result.items,
-          total: result.total, totalOccurrences: result.totalOccurrences || 0, hasMore: result.hasMore, loading: false };
+          total: result.total, totalOccurrences: result.totalOccurrences || 0, hasMore: result.hasMore, loading: false, failed: false };
         render();
       } catch {
-        if (state.fullSearch.key === key) { state.fullSearch.loading = false; render(); }
+        if (state.fullSearch.key === key) { state.fullSearch = { ...state.fullSearch, loading: false, failed: !append }; render(); }
       }
     }, append ? 0 : 150);
   }
@@ -973,7 +985,7 @@ export function initializeSidepanel() {
     }
     const query = state.markerQuery.trim();
     if (!query) return [];
-    const fullSearch = supportsIndexedSearch(snapshot);
+    const fullSearch = supportsIndexedSearch(snapshot) && !state.fullSearch.failed;
     if (fullSearch) {
       const source = state.searchScope === "pinned"
         ? state.fullSearch.items.filter((item) => matchesPinnedScope(item.markerKey))
@@ -984,7 +996,8 @@ export function initializeSidepanel() {
           ? item.snippets
           : [{ parts: item.parts, matchIndex: 0 }];
         snippets.forEach((snippet, snippetIndex) => {
-          matches.push({ kind: "indexed", key: item.key, markerKey: item.markerKey, snippetIndex, parts: snippet.parts });
+          const parts = Array.isArray(snippet) ? snippet : snippet?.parts;
+          matches.push({ kind: "indexed", key: item.key, markerKey: item.markerKey, snippetIndex, parts });
         });
       }
       return matches;
@@ -1130,7 +1143,10 @@ export function initializeSidepanel() {
       cancelIndexedLocation(); document.querySelector(".index-notice")?.remove();
       state.searchOccurrenceIndex = 0;
       if (isChapterSearch) state.chapterQuery = "";
-      else state.markerQuery = "";
+      else {
+        state.markerQuery = "";
+        resetFullSearch();
+      }
       render();
       focusSearchInput();
     });
@@ -1140,7 +1156,10 @@ export function initializeSidepanel() {
         clear.hidden = !value;
         state.searchOccurrenceIndex = 0;
         if (state.activeTab === "chapters") state.chapterQuery = value;
-        else state.markerQuery = value;
+        else {
+          state.markerQuery = value;
+          if (!value.trim()) resetFullSearch();
+        }
       },
       onCommit: () => {
         render();
@@ -1238,7 +1257,7 @@ export function initializeSidepanel() {
 
       if (input.value.trim()) {
         const occurrences = computeSearchOccurrences(snapshot);
-        const reportedTotal = isFullSearch && state.searchScope !== "pinned"
+        const reportedTotal = isFullSearch && !state.fullSearch.failed && state.searchScope !== "pinned"
           ? Math.max(occurrences.length, Number(state.fullSearch.totalOccurrences) || 0)
           : occurrences.length;
         const clamped = occurrences.length ? Math.min(state.searchOccurrenceIndex, occurrences.length - 1) : 0;
@@ -1399,8 +1418,9 @@ export function initializeSidepanel() {
     if (snapshot.conversationIndex && snapshot.hasConversation && (!snapshot.conversationLoading || snapshot.conversationIndex.count > 0) && !emptyFailure) {
       windowMarkerListReconciler.reset(); markerStreamingIndicator.reset();
       const searching = Boolean(state.markerQuery.trim());
-      const fullSearch = searching && supportsIndexedSearch(snapshot);
-      if (fullSearch) requestFullSearch();
+      const indexedSearch = searching && supportsIndexedSearch(snapshot);
+      if (indexedSearch) requestFullSearch();
+      const fullSearch = indexedSearch && !state.fullSearch.failed;
       const scopedBase = filterMarkerItemsByScope(snapshot.markerItems || [], state.searchScope);
       const indexedSearchBase = filterMarkerItemsByScope(snapshot.allMarkerItems || snapshot.markerItems || [], state.searchScope);
       const rawItems = !searching
@@ -1800,7 +1820,7 @@ export function initializeSidepanel() {
   }
 
   function supportsIndexedSearch(snapshot) {
-    return Boolean(snapshot?.hasConversation && snapshot?.conversationIndex);
+    return Boolean(snapshot?.hasConversation && snapshot?.conversationIndex && Number(snapshot.conversationIndex.count) > 0);
   }
 
   function canSearchConversation(snapshot) {
@@ -2001,7 +2021,7 @@ export function initializeSidepanel() {
 
   function filterItems(items, query) {
     if (!String(query || "").trim()) return items;
-    return items.filter((item) => matchesSearch(query, item.title || ""));
+    return items.filter((item) => matchesSearch(query, item.title || item.preview || ""));
   }
 
   function windowMarkerRenderItem(item) {
@@ -2547,7 +2567,7 @@ export function initializeSidepanel() {
         document.querySelector(".index-notice")?.remove();
         cancelIndexedLocation();
         state.markerQuery = ""; state.chapterQuery = ""; state.searchOccurrenceIndex = 0; state.chaptersOnlyPinned = false; state.searchScope = "all"; state.pinLimitRoute = "";
-        state.fullSearch = { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false };
+        state.fullSearch = { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false, failed: false };
         window.clearTimeout(searchTimer);
         if (changedConversation) resetVirtualMarkers();
         state.treeChapters = [];
