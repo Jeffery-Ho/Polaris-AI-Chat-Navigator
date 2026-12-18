@@ -381,7 +381,7 @@ test('a browser removed elsewhere explains why it left Pro',async()=>{
 });
 
 test('the feature comparison matches the website plans in both languages',async()=>{
- for(const [locale,rows] of [['zh',['同时启用的平台','目录跳转','长对话模式','大纲导出 Markdown / HTML','对话只留在本机，不会上传','深浅色模式与自定义设置','激活的浏览器']],['en',['Active platforms','Table of contents','Long conversation mode','Outline export to Markdown / HTML','Conversations stay on your device','Light and dark mode, adjustable settings','Activated browsers']]]){
+ for(const [locale,rows] of [['zh',['同时启用的平台','目录跳转','长对话模式与全文检索','重点星标','大纲导出 Markdown / HTML','续聊上下文与 PDF 导出','仅导出星标内容','对话只留在本机，不会上传','激活的浏览器']],['en',['Active platforms','Table of contents','Long conversation mode & full search','Pinned highlights','Outline export to Markdown / HTML','Handoff & PDF export','Pinned-only export','Conversations stay on your device','Activated browsers']]]){
   const f=await fixture({locale});
   try{f.billing.open();const table=f.w.document.querySelector('.billing-comparison');
    assert.deepEqual([...table.querySelectorAll('tbody th')].map(n=>n.textContent),rows);

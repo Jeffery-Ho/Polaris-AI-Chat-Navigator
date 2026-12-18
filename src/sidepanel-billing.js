@@ -275,8 +275,8 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
         const freeFeatures = el("ul", "billing-features");
         for (const line of [
           text("可同时在 2 个平台使用", "Use 2 platforms at a time"),
-          text("目录：在已加载的消息中快速跳转", "TOC: jump within the messages already loaded"),
-          text("每天最多成功导出 3 次，可选 Markdown 或 HTML", "Up to 3 successful Markdown or HTML exports per day"),
+          text("目录与大纲：快速跳转已加载消息，每对话最多星标 3 处", "TOC & Outline: jump within loaded messages, up to 3 pins per chat"),
+          text("每日体验：1 次长对话模式、3 次 Markdown / HTML 导出、1 次续聊或 PDF", "Daily trials: 1 long-chat session, 3 Markdown/HTML exports, 1 Handoff or PDF"),
           text("任意浏览器可用，无需许可证", "Works in any browser, no license needed"),
           text("对话只留在本机，不会上传", "Conversations stay on your device, never uploaded")
         ]) freeFeatures.append(el("li", "", line));
@@ -294,8 +294,9 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
         const features = el("ul", "billing-features");
         for (const line of [
           text("全部已支持平台", "Every supported platform"),
-          text("长对话模式：目录保留更早的消息，适合超长聊天", "Long conversation mode: keep earlier messages in the TOC, built for very long chats"),
-          text("不限次数导出 Markdown / HTML", "Unlimited Markdown / HTML exports"),
+          text("无限长对话模式与全文检索：目录保留更早消息，适合超长聊天", "Unlimited long-chat mode & full-history search: keep earlier messages in the TOC"),
+          text("无限重点星标，支持「★ 仅星标」局部导出与续聊", "Unlimited pins, plus Pinned-only export and handoff"),
+          text("不限次数导出 Markdown / HTML、PDF 与一键续聊上下文", "Unlimited Markdown / HTML, PDF, and one-click Handoff exports"),
           text("对话只留在本机，不会上传", "Conversations stay on your device, never uploaded"),
           text("最多 3 个浏览器", "Up to 3 browsers")
         ]) features.append(el("li", "", line));
@@ -369,10 +370,12 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
           [text("功能", "Feature"), "Free", "Pro"],
           [text("同时启用的平台", "Active platforms"), text("任意 2 个", "Any 2"), text("全部", "All")],
           [text("目录跳转", "Table of contents"), text("仅已加载", "Loaded only"), text("含更早消息", "Earlier too")],
-          [text("长对话模式", "Long conversation mode"), text("不包含", "Not included"), text("包含", "Included")],
+          [text("长对话模式与全文检索", "Long conversation mode & full search"), text("每天 1 次体验", "1 trial per day"), text("不限次数", "Unlimited")],
+          [text("重点星标", "Pinned highlights"), text("每对话 3 个", "3 per chat"), text("不限数量", "Unlimited")],
           [text("大纲导出 Markdown / HTML", "Outline export to Markdown / HTML"), text("每天 3 次", "3 per day"), text("不限次数", "Unlimited")],
+          [text("续聊上下文与 PDF 导出", "Handoff & PDF export"), text("共用每天 1 次", "1 shared per day"), text("不限次数", "Unlimited")],
+          [text("仅导出星标内容", "Pinned-only export"), text("不包含", "Not included"), text("包含", "Included")],
           [text("对话只留在本机，不会上传", "Conversations stay on your device"), text("包含", "Included"), text("包含", "Included")],
-          [text("深浅色模式与自定义设置", "Light and dark mode, adjustable settings"), text("包含", "Included"), text("包含", "Included")],
           [text("激活的浏览器", "Activated browsers"), text("无需激活", "No activation"), text("最多 3 个", "Up to 3")]
         ];
         const tableHead = el("thead"); const tableBody = el("tbody");
@@ -655,7 +658,7 @@ export function createSidepanelBilling({ document, chrome, locale, onChange = ()
     entry.querySelector(".settings-pro-title").textContent = view?.tier === "pro" ? "Polaris Pro" : "Get Pro";
     entry.querySelector(".settings-pro-subtitle").textContent = view?.tier === "pro"
       ? text("已激活 · 最多 3 个浏览器", "Active · Up to 3 browsers")
-      : text("告别反复滚动，轻松浏览和搜索 ChatGPT 长对话，快速找到重要内容，随时保存精彩回答。", "Navigate long ChatGPT chats with a table of contents, chat search, interactive outlines, Markdown or HTML export, and more.");
+      : text("解锁全部平台、无限长对话模式与全文检索、无限星标，以及不限次数续聊与 PDF/Markdown 导出。", "Unlock every supported platform, unlimited long-chat mode & full search, unlimited pins, and unlimited Handoff, PDF & Markdown exports.");
     entry.querySelector(".settings-pro-cta").textContent = view?.tier === "pro" ? text("查看会员信息", "View membership")
       : text("了解 Pro", "Explore Pro");
   }
