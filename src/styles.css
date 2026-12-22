@@ -1439,6 +1439,34 @@ html.gpt-paragraph-nav--dragging * {
   display: none !important;
 }
 
+.gpt-paragraph-nav__branch-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: var(--polaris-radius-sm);
+  background: color-mix(in srgb, currentColor 9%, transparent);
+  color: var(--polaris-text-secondary);
+  font: 500 10px/1 ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif !important;
+  font-variant-numeric: tabular-nums !important;
+  white-space: nowrap !important;
+}
+
+.gpt-paragraph-nav__branch-badge:hover {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  color: var(--polaris-accent-text);
+}
+
+.gpt-paragraph-nav__branch-badge[hidden] {
+  display: none !important;
+}
+
+.gpt-paragraph-nav__marker.is-active .gpt-paragraph-nav__branch-badge {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+  color: inherit;
+}
+
 .gpt-paragraph-nav__user-chevron {
   transform: translateY(-1px) rotate(45deg);
   transition: transform 120ms ease;

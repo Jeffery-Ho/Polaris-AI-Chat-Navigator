@@ -146,13 +146,15 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
       start(value);
     }
     const mountsChanged = mounted(value);
-    const messages = value.messages.map(({ id, role, blocks, markdown, replyTo, version }) => ({ id, role, blocks,
+    const messages = value.messages.map(({ id, role, branch, blocks, markdown, replyTo, version }) => ({ id, role, blocks,
+      ...(typeof branch === "string" && branch ? { branch } : {}),
       ...(Number.isInteger(version) ? { version } : {}),
       ...(typeof markdown === "string" ? { markdown } : {}),
       ...(replyTo !== undefined ? { replyTo } : {}) }));
     const older = operation?.readingOlder === true;
     const authoritative = value.coverage === "complete";
     const replace = !retainLoaded || authoritative;
+    const atConversationStart = Boolean(value.atConversationStart);
     const incoming = new Set([...(replace ? [] : seen), ...messages.map((message) => message.id)]);
     const coverage = authoritative
       || value.hasEarlier === false && Number.isSafeInteger(value.total) && value.total > 0 && incoming.size === value.total
@@ -173,16 +175,21 @@ export function createDOMIndexController({ window: win, platform, readMessages, 
       const initialRead = !current.status().count && messages.length > 0;
       const unchangedIds = new Set(messages.filter(message => Number.isInteger(message.version)
         && versions.get(message.id) === message.version).map(message => message.id));
-      await current.upsertMessages(messages, { coverage, replace, older, signal, unchangedIds, progressive: initialRead && retainLoaded,
+      await current.upsertMessages(messages, { coverage, replace, older, atConversationStart, signal, unchangedIds, progressive: initialRead && retainLoaded,
         onProgress: initialRead ? (progress) => {
           if (signal.aborted || current !== index || session !== generation) return;
           readingProgress = progress; notify();
         } : undefined });
       if (signal.aborted || current !== index || session !== generation) return;
       if (readingProgress) { readingProgress = null; notify(); }
-      if (replace) seen.clear();
-      if (replace) versions.clear();
-      for (const message of messages) { seen.add(message.id); versions.set(message.id, message.version); }
+      if (replace) { seen.clear(); versions.clear(); }
+      const activeIds = new Set(current.messageIds());
+      for (const id of [...seen]) {
+        if (!activeIds.has(id)) { seen.delete(id); versions.delete(id); positions.delete(id); }
+      }
+      for (const message of messages) {
+        if (activeIds.has(message.id)) { seen.add(message.id); versions.set(message.id, message.version); }
+      }
       const nextTitle = title(); if (nextTitle) current.setTitle(nextTitle);
       // Long conversation mode backfills older messages once per index, after
       // the first readable batch has been published.

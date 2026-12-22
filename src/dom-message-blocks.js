@@ -1,6 +1,7 @@
 import { hashedMarkdownHeadingLevel } from "./hashed-markdown.js";
 import { safeChapterLinkHref } from "./chapter-markdown.js";
 import { safeUserMessageImageUrl } from "./user-message-images.js";
+import { isBranchControlGroup } from "./dom-branch-indicator.js";
 
 const SKIP_SELECTOR = 'script, style, iframe, object, embed, svg, template, textarea, input, select, [contenteditable]:not([contenteditable="false"]), [hidden], [aria-hidden="true"], .sr-only, .visually-hidden, [class*="avatar" i], [data-testid*="avatar" i]';
 const CONTROL_SELECTOR = 'button, [role="button"]';
@@ -20,7 +21,7 @@ function looksLikeFileName(value) {
 
 function excluded(node) {
   if (node.nodeType !== 1) return false;
-  if (node.matches(SKIP_SELECTOR)) return true;
+  if (node.matches(SKIP_SELECTOR) || isBranchControlGroup(node)) return true;
   const identity = [node.getAttribute("data-testid"), node.getAttribute("data-role"), ...node.classList];
   return identity.some((value) => /^(?:think|thinking|reasoning)(?:$|[-_])/i.test(value || ""))
     || /(?:display\s*:\s*none|visibility\s*:\s*hidden)/i.test(node.getAttribute("style") || "");

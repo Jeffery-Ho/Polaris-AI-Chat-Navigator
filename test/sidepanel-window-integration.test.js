@@ -1975,3 +1975,50 @@ test("TOC search matches local Makers instead of querying an empty conversationI
     assert.equal(doc.querySelectorAll(".maker-list > .maker-card").length, 1);
   } finally { s.dom.window.close(); }
 });
+
+test("sidepanel renders branch badges on branched Makers and locates the branched message on badge click without collapsing the group", async () => {
+  const s = await boot("sidepanel", { openChapters: false });
+  try {
+    const doc = s.win.document;
+    const origSend = s.win.chrome.runtime.sendMessage;
+    const commands = [];
+    s.win.chrome.runtime.sendMessage = async (msg) => {
+      if (msg?.type === "POLARIS_WINDOW_COMMAND") {
+        commands.push(msg);
+        if (msg.command === "jump-to-marker") return { ok: true };
+      }
+      return origSend(msg);
+    };
+    s.send({
+      type: "POLARIS_WINDOW_STATE",
+      tabId: 7,
+      snapshot: {
+        ...s.snapshot,
+        platform: "chatgpt",
+        conversationIndex: { source: "dom", generation: "g-branch", phase: "complete", count: 4, revision: 2 },
+        markerItems: [
+          { key: "index:u1", markerKey: "index:u1", groupKey: "index:u1", type: "user", title: "Edited prompt", preview: "Edited prompt", branch: "2/2", isExpanded: true },
+          { key: "index:a1:0:0", markerKey: "index:a1:0:0", groupKey: "index:u1", type: "ai", title: "Summary", preview: "Summary", level: 2, branch: "1/3" }
+        ]
+      }
+    });
+
+    const userCard = doc.querySelector(".maker-card-user");
+    const badge = userCard?.querySelector(".maker-branch-badge");
+    assert.ok(badge, "branch badge is rendered on the user Maker card");
+    assert.equal(badge.tagName, "BUTTON", "inside div[role=group], badge is an accessible button without nesting inside another button");
+    assert.equal(badge.querySelector(".maker-branch-text")?.textContent, "2/2");
+
+    const aiCard = doc.querySelector(".maker-card-ai");
+    assert.equal(aiCard.getAttribute("aria-label"), "Summary · 分支 1/3", "a button row announces its nested branch badge");
+    assert.equal(userCard.getAttribute("aria-label"), "Edited prompt", "the group does not repeat its own badge button");
+
+    commands.length = 0;
+    badge.click();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(commands.some((cmd) => cmd.command === "toggle-user-group"), false);
+    assert.equal(commands.some((cmd) => cmd.command === "jump-to-marker" && cmd.markerKey === "index:u1"), true);
+  } finally {
+    s.dom.window.close();
+  }
+});

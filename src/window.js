@@ -1063,6 +1063,64 @@ export function initializeSidepanel() {
     });
   }
 
+  function createBranchBadgeSvg() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function markerRowLabel(row, item, label) {
+    // Badges inside a button row are not separately focusable, so the row itself announces the branch.
+    if (!item.branch || row.tagName !== "BUTTON") return label;
+    return `${label} · ${locale === "zh" ? "分支" : "Branch"} ${item.branch}`;
+  }
+
+  function syncMarkerBranchBadge(row, item, { indexed = false } = {}) {
+    const existing = row.querySelector(":scope > .maker-branch-badge");
+    const branch = typeof item?.branch === "string" ? item.branch : "";
+    if (!branch || !["user", "ai"].includes(item?.type)) {
+      existing?.remove();
+      return;
+    }
+    const nestedInButton = row.tagName === "BUTTON";
+    let badge = existing;
+    if (!(badge instanceof HTMLElement) || (nestedInButton ? badge.tagName === "BUTTON" : badge.tagName !== "BUTTON")) {
+      existing?.remove();
+      badge = element(nestedInButton ? "span" : "button", "maker-branch-badge");
+      if (!nestedInButton) badge.type = "button";
+      badge.append(createBranchBadgeSvg(), element("span", "maker-branch-text"));
+      badge.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const targetKey = badge.dataset.branchTargetKey || "";
+        if (!targetKey) return;
+        if (badge.dataset.branchIndexed === "true") {
+          void locateIndexed(targetKey).catch(showIndexNotice);
+        } else {
+          send({ command: "jump-to-marker", markerKey: targetKey });
+          recordPositiveAction("jump");
+        }
+      });
+      const before = row.querySelector(":scope > .maker-retained-dot, :scope > .maker-pin-button");
+      if (before) row.insertBefore(badge, before);
+      else row.append(badge);
+    }
+    const targetKey = item.branchTargetKey || item.markerKey || "";
+    badge.dataset.branch = branch;
+    badge.dataset.branchTargetKey = targetKey;
+    badge.dataset.branchIndexed = String(Boolean(indexed));
+    badge.querySelector(".maker-branch-text").textContent = branch;
+    const hint = locale === "zh"
+      ? `分支 ${branch}${targetKey ? " · 点击定位消息" : ""}`
+      : `Branch ${branch}${targetKey ? " · Click to locate message" : ""}`;
+    badge.title = hint;
+    if (!nestedInButton) badge.setAttribute("aria-label", hint);
+  }
+
   function syncMarkerPinButton(row, markerKey, label) {
     const existing = row.querySelector(":scope > .maker-pin-button");
     if (!markerKey) { existing?.remove(); return; }
@@ -1557,11 +1615,11 @@ export function initializeSidepanel() {
     row.className = `maker-card maker-card-${item.type === "result" ? "ai index-search-result" : item.type}${item.isExpanded ? " is-expanded" : ""}${item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey ? " is-active" : ""}${item.retainedOnly ? " is-retained-only" : ""}${pinned ? " is-pinned" : ""}${item.isSearchCurrent ? " is-search-current" : ""}`;
     row.dataset.markerRenderKey = item.key;
     row.dataset.availability = item.retainedOnly ? "retained" : "mounted";
-    row.setAttribute("aria-label", item.image ? (locale === "zh" ? "图片" : "Image") : item.title || item.preview || "Maker");
+    row.setAttribute("aria-label", markerRowLabel(row, item, item.image ? (locale === "zh" ? "图片" : "Image") : item.title || item.preview || "Maker"));
     row.dataset.groupKey = item.groupKey || "";
     if (item.retainedOnly) row.title = locale === "zh" ? "已记忆（当前未在页面挂载），点击尝试定位" : "Retained in memory (unmounted on page); click to locate";
     else if (row.title) row.removeAttribute("title");
-    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments, Boolean(item.retainedOnly), pinned, Boolean(item.isSearchCurrent)]);
+    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments, item.branch || "", item.branchTargetKey || "", Boolean(item.retainedOnly), pinned, Boolean(item.isSearchCurrent)]);
     if (row.dataset.indexSignature === signature) return;
     row.dataset.indexSignature = signature;
     const copy = element("span", "maker-copy");
@@ -1608,6 +1666,7 @@ export function initializeSidepanel() {
       if (item.type === "user") copy.querySelector(".maker-user-toggle").append(chevron);
       else { row.append(chevron); row.setAttribute("aria-expanded", String(Boolean(item.isExpanded))); }
     }
+    syncMarkerBranchBadge(row, item, { indexed: true });
     if (item.markerKey && ["ai", "result", "user"].includes(item.type)) {
       syncMarkerPinButton(row, item.markerKey, item.title || item.preview || "");
     }
@@ -2042,6 +2101,8 @@ export function initializeSidepanel() {
         item.isExpanded,
         item.thumbnailSrc,
         item.imageCount,
+        item.branch || "",
+        item.branchTargetKey || "",
         item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey,
         pinned,
         isSearchCurrent
@@ -2107,7 +2168,7 @@ export function initializeSidepanel() {
     button.dataset.markerKey = item.markerKey || "";
     button.dataset.groupKey = item.groupKey || "";
     button.dataset.foldKey = item.foldKey || "";
-    button.setAttribute("aria-label", item.ariaLabel || item.title || item.preview || "Maker");
+    button.setAttribute("aria-label", markerRowLabel(button, item, item.ariaLabel || item.title || item.preview || "Maker"));
     if (item.type === "fold") button.setAttribute("aria-expanded", String(Boolean(item.isExpanded)));
     const primaryText = item.title || item.preview || "";
     const title = button.querySelector(":scope .maker-title");
@@ -2125,6 +2186,7 @@ export function initializeSidepanel() {
       remainder?.remove();
     }
     syncWindowMarkerThumbnail(button, item);
+    syncMarkerBranchBadge(button, item, { indexed: false });
     syncMarkerPinButton(button, ["ai", "user"].includes(item.type) ? item.markerKey : "", primaryText);
   }
 

@@ -1,19 +1,23 @@
 import { appendSanitizedChapterContent, parseChapterMarkdown } from "./chapter-markdown.js";
 import { appendIndexedChapterBlock } from "./indexed-chapter-content.js";
 import { chapterFragmentText } from "./sidepanel-chapter-content.js";
+import { isBranchControlGroup, readMessageBranches } from "./dom-branch-indicator.js";
 
 // Export source messages, independently of the recognized chapter tree.
 export function collectDOMConversation({ document: doc, containers, users, title, url }) {
   const entries = [
-    ...containers.map((element) => ({ element, role: "assistant" })),
-    ...users.map((user) => ({ element: user.element, role: "user" }))
+    ...containers.map((element) => ({ element, role: "assistant", branch: "" })),
+    ...users.map((user) => ({ element: user.element, role: "user", branch: user.branch || "" }))
   ].sort((a, b) => a.element === b.element ? 0 : a.element.compareDocumentPosition(b.element) & 4 ? -1 : 1);
-  const messages = entries.map(({ element, role }) => {
+  const detectedBranches = readMessageBranches(entries);
+  const messages = entries.map(({ element, role, branch: presetBranch }) => {
+    const branch = presetBranch || detectedBranches.get(element) || "";
     const source = element.cloneNode(true);
+    [...source.querySelectorAll("div, span")].filter(isBranchControlGroup).forEach((node) => node.remove());
     source.querySelectorAll('button, [role="button"], [hidden], [aria-hidden="true"], script, style').forEach((node) => node.remove());
     const safe = doc.createElement("div");
     appendSanitizedChapterContent(safe, source, doc, url);
-    return { role, html: safe.innerHTML, text: chapterFragmentText(safe).trim() };
+    return { role, html: safe.innerHTML, text: chapterFragmentText(safe).trim(), ...(branch ? { branch } : {}) };
   }).filter((message) => message.text);
   return { title, url, scope: "loaded", messages };
 }
@@ -65,12 +69,45 @@ export function buildConversationExport({ document: doc, conversation, locale = 
   const title = String(conversation.title || "Polaris conversation");
   const main = doc.createElement("main");
   const heading = doc.createElement("h1"); heading.textContent = title; main.append(heading);
-  const markdown = [`# ${markdownNode(doc.createTextNode(title.replace(/[\r\n]+/g, " ")))}`];
+  const escapeInline = (value) => markdownNode(doc.createTextNode(String(value).replace(/[\r\n]+/g, " ")));
+  const markdown = [`# ${escapeInline(title)}`];
   const text = [];
-  for (const message of conversation.messages || []) {
-    const role = message.role === "user" ? (locale === "zh" ? "用户" : "User") : (locale === "zh" ? "AI 回复" : "Assistant");
+  const rawMessages = conversation.messages || [];
+  let turnCounter = 0;
+  const annotatedMessages = rawMessages.map((message) => {
+    if (message.role === "user" || turnCounter === 0) turnCounter += 1;
+    const branch = typeof message.branch === "string" ? message.branch.replace(/[\r\n]+/g, " ").trim() : "";
+    return { message, turn: turnCounter, branch };
+  });
+  const branchCountByTurn = new Map();
+  for (const item of annotatedMessages) {
+    if (item.branch) branchCountByTurn.set(item.turn, (branchCountByTurn.get(item.turn) || 0) + 1);
+  }
+  const branchSteps = annotatedMessages.filter((item) => item.branch).map(({ message, turn, branch }) => {
+    const roleLabel = message.role === "user" ? (locale === "zh" ? "用户" : "User") : (locale === "zh" ? "AI 回复" : "Assistant");
+    const multiInTurn = (branchCountByTurn.get(turn) || 0) > 1;
+    return locale === "zh"
+      ? `第 ${turn} 轮${multiInTurn ? ` ${roleLabel}` : ""} (${branch})`
+      : `Turn ${turn}${multiInTurn ? ` ${roleLabel}` : ""} (${branch})`;
+  });
+  if (branchSteps.length) {
+    const summaryText = locale === "zh"
+      ? `保存分支：${branchSteps.join(" → ")}`
+      : `Saved branch: ${branchSteps.join(" → ")}`;
+    const summaryNode = doc.createElement("p");
+    summaryNode.className = "branch-summary";
+    summaryNode.textContent = summaryText;
+    main.append(summaryNode);
+    markdown.push(`> ${escapeInline(summaryText)}`);
+    text.push(summaryText);
+  }
+  for (const { message, branch } of annotatedMessages) {
+    const baseRole = message.role === "user" ? (locale === "zh" ? "用户" : "User") : (locale === "zh" ? "AI 回复" : "Assistant");
+    const headingLabel = branch
+      ? (locale === "zh" ? `${baseRole} · 分支 ${branch}` : `${baseRole} · Branch ${branch}`)
+      : baseRole;
     const section = doc.createElement("section");
-    const label = doc.createElement("h2"); label.textContent = role; section.append(label);
+    const label = doc.createElement("h2"); label.textContent = headingLabel; section.append(label);
     const content = doc.createElement("div");
     const image = (target, value) => {
       const placeholder = doc.createElement("span");
@@ -86,8 +123,8 @@ export function buildConversationExport({ document: doc, conversation, locale = 
     }
     section.append(content); main.append(section);
     const body = [...content.childNodes].map(markdownNode).join("").trim();
-    markdown.push(`## ${role}\n\n${body}`);
-    text.push(`${role}\n\n${message.text || chapterFragmentText(content).trim()}`);
+    markdown.push(`## ${escapeInline(headingLabel)}\n\n${body}`);
+    text.push(`${headingLabel}\n\n${message.text || chapterFragmentText(content).trim()}`);
   }
   const footer = doc.createElement("footer");
   if (appName) {
@@ -98,7 +135,7 @@ export function buildConversationExport({ document: doc, conversation, locale = 
     markdown.push(`---\n\n${locale === "zh" ? `由 ${markdownName} 本地导出` : `Exported locally by ${markdownName}`} · ${privacyNote}`);
   }
   const htmlTitle = doc.createElement("title"); htmlTitle.textContent = title;
-  const css = "body{max-width:860px;margin:48px auto;padding:0 24px;color:#2a2724;background:#fafaf8;font:16px/1.7 system-ui,sans-serif}h1,h2{line-height:1.3}section{margin:32px 0;padding-top:24px;border-top:1px solid #e0ddd7}section>h2{font-size:13px;color:#77726a}pre{padding:16px;background:#edebe7;overflow:auto;border-radius:8px}table{border-collapse:collapse;display:block;overflow:auto}td,th{border:1px solid #c9c5bd;padding:8px 12px}blockquote{margin-left:0;padding-left:16px;border-left:3px solid #c9c5bd}a{color:#984529}img{max-width:100%}code{overflow-wrap:anywhere}footer{margin-top:48px;padding-top:16px;border-top:1px solid #e0ddd7;color:#77726a;font-size:13px;text-align:center}@media print{body{margin:0;max-width:none;background:#fff}section{break-inside:avoid-page}pre,table{white-space:pre-wrap;overflow:visible}}";
+  const css = "body{max-width:860px;margin:48px auto;padding:0 24px;color:#2a2724;background:#fafaf8;font:16px/1.7 system-ui,sans-serif}h1,h2{line-height:1.3}.branch-summary{margin:8px 0 0;color:#77726a;font-size:14px}section{margin:32px 0;padding-top:24px;border-top:1px solid #e0ddd7}section>h2{font-size:13px;color:#77726a}pre{padding:16px;background:#edebe7;overflow:auto;border-radius:8px}table{border-collapse:collapse;display:block;overflow:auto}td,th{border:1px solid #c9c5bd;padding:8px 12px}blockquote{margin-left:0;padding-left:16px;border-left:3px solid #c9c5bd}a{color:#984529}img{max-width:100%}code{overflow-wrap:anywhere}footer{margin-top:48px;padding-top:16px;border-top:1px solid #e0ddd7;color:#77726a;font-size:13px;text-align:center}@media print{body{margin:0;max-width:none;background:#fff}section{break-inside:avoid-page}pre,table{white-space:pre-wrap;overflow:visible}}";
   return {
     text: text.join("\n\n---\n\n"),
     markdown: `${markdown.join("\n\n")}\n`,
