@@ -9,6 +9,11 @@
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 - A store release is not complete until the changes on `hos-mbp14` are committed, merged into `main` (running `Offline acceptance` and publishing the `Latest` GitHub Release `v<version>-build.<build>` with `Polaris-AI.zip` so the website ZIP download updates), and synced to `polaris-landing` (`site-version.json`, `index.html`, `zh/index.html`, release notes, and ECS deployment).
 
+## 489
+- Date: 2026-12-23
+- Version: 1.11.0
+- Summary: Restyle the milestone rating nudge after the pre-1.0 settings rating card: star icon, bold prompt, full-width accent action, and a corner close button.
+
 ## 488
 - Date: 2026-12-22
 - Version: 1.11.0

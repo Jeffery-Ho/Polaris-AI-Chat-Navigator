@@ -167,11 +167,17 @@ export function initializeSidepanel() {
     const banner = element("aside", "rating-nudge");
     banner.setAttribute("role", "region");
     banner.setAttribute("aria-label", locale === "zh" ? "评价推荐" : "Rate Polaris");
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("class", "rating-nudge-icon");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    const star = document.createElementNS(icon.namespaceURI, "path");
+    star.setAttribute("d", "M12 2.75l2.84 5.76 6.36.92-4.6 4.48 1.09 6.34L12 17.26 6.31 20.25 7.4 13.91 2.8 9.43l6.36-.92L12 2.75Z");
+    icon.append(star);
     const copy = element("p", "rating-nudge-copy", locale === "zh"
-      ? "Polaris 帮到你了吗？欢迎前往商店留下评价。"
-      : "Finding Polaris helpful? A quick store review helps others discover it.");
-    const actions = element("div", "rating-nudge-actions");
-    const rateLink = element("a", "secondary-button rating-nudge-cta", locale === "zh" ? "去评分" : "Rate Polaris");
+      ? "喜欢 Polaris？花几秒评个分，对我们非常重要！"
+      : "Love Polaris? A quick rating makes a huge difference!");
+    const rateLink = element("a", "rating-nudge-cta", locale === "zh" ? "立即评分 →" : "Rate Now →");
     rateLink.href = storeRatingUrl(navigator, chrome.runtime);
     rateLink.target = "_blank";
     rateLink.rel = "noopener noreferrer";
@@ -180,15 +186,16 @@ export function initializeSidepanel() {
       persistLocalPreference(POSITIVE_ACTIONS_STORAGE_KEY, state.positiveActions);
       render();
     });
-    const dismiss = element("button", "rating-nudge-close", locale === "zh" ? "暂不" : "Dismiss");
+    const dismiss = element("button", "rating-nudge-close", "×");
     dismiss.type = "button";
+    dismiss.title = locale === "zh" ? "关闭评分提醒" : "Dismiss rating reminder";
+    dismiss.setAttribute("aria-label", dismiss.title);
     dismiss.addEventListener("click", () => {
       state.positiveActions = { ...state.positiveActions, dismissedAt: Date.now() };
       persistLocalPreference(POSITIVE_ACTIONS_STORAGE_KEY, state.positiveActions);
       render();
     });
-    actions.append(rateLink, dismiss);
-    banner.append(copy, actions);
+    banner.append(icon, copy, dismiss, rateLink);
     return banner;
   }
 

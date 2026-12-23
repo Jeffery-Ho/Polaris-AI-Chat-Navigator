@@ -1695,6 +1695,8 @@ test("search scope pills, occurrence stepper, maker pinning, and rating nudge wo
     const nudge = doc.querySelector(".rating-nudge");
     assert.ok(nudge);
     assert.ok(nudge.querySelector("a.rating-nudge-cta")?.href);
+    assert.ok(nudge.querySelector("svg.rating-nudge-icon"));
+    assert.ok(nudge.querySelector(".rating-nudge-close").getAttribute("aria-label"));
     nudge.querySelector(".rating-nudge-close").click();
     assert.equal(doc.querySelector(".rating-nudge"), null);
     assert.equal(doc.querySelector("button.maker-card button, button.maker-card [role='button']"), null, "no nested interactive controls inside button makers");

@@ -2711,47 +2711,69 @@ button:focus-visible {
 }
 
 .rating-nudge {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 28px;
+  align-items: center;
+  gap: 12px 10px;
   margin: 0 0 12px;
-  padding: 10px 12px;
-  border: 1px solid var(--polaris-border);
-  border-radius: var(--polaris-radius-md);
-  background: var(--polaris-bg-subtle);
+  padding: 14px;
+  border: 1px solid color-mix(in srgb, var(--polaris-accent) 26%, var(--polaris-border));
+  border-radius: var(--polaris-radius-lg);
+  background: var(--polaris-accent-subtle);
+}
+
+.rating-nudge-icon {
+  width: 24px;
+  height: 24px;
+  fill: var(--polaris-accent);
 }
 
 .rating-nudge-copy {
   margin: 0;
-  font-size: 12px;
-  line-height: 1.5;
-  color: var(--polaris-text-secondary);
-}
-
-.rating-nudge-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: var(--polaris-text);
 }
 
 .rating-nudge-cta {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 28px;
-  padding: 3px 10px;
-  font-size: 12px;
+  grid-column: 1 / -1;
+  padding: 9px 12px;
+  border-radius: var(--polaris-radius-sm);
+  background: var(--polaris-accent);
+  color: var(--polaris-accent-foreground);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-align: center;
   text-decoration: none;
 }
 
+.rating-nudge-cta:hover {
+  background: var(--polaris-accent-hover);
+}
+
 .rating-nudge-close {
-  padding: 4px 8px;
+  display: grid;
+  place-items: center;
+  align-self: start;
+  width: 28px;
+  height: 28px;
+  margin: -6px -6px 0 0;
+  padding: 0;
   border: 0;
+  border-radius: var(--polaris-radius-md);
   background: transparent;
-  color: var(--polaris-text-tertiary);
-  font: inherit;
-  font-size: 12px;
+  color: var(--polaris-text-secondary);
+  font-size: 20px;
+  line-height: 1;
   cursor: pointer;
+}
+
+.rating-nudge-cta:focus-visible,
+.rating-nudge-close:focus-visible {
+  outline: 2px solid var(--polaris-focus);
+  outline-offset: 2px;
 }
 
 .maker-pin-button:focus-visible {
@@ -2768,6 +2790,7 @@ button:focus-visible {
 }
 
 .rating-nudge-close:hover {
+  background: var(--polaris-bg-muted);
   color: var(--polaris-text);
 }
 
