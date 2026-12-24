@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-24
+
+- `1.11.0(490)` 交叉评审修复分支剪枝、识别性能与交互边界问题：
+  - 修复长对话模式向顶部回填（`older: true`）以及分支控件晚渲染、图片懒加载完成时可能误剪后续已记忆历史的问题；同时覆盖同 ID 复用先挂分支后更新正文时的剪枝。
+  - 修复同轮同时存在提问分支与回复分支时，页内悬浮 Maker 列表点击提问行分支标记误跳 AI 回复以及点击 AI 行分支标记未定位回复容器的问题，并对齐非索引模式 AI 首标题的 `branchTargetKey`。
+  - 消除 `userMessageText` 对离屏克隆节点读取 `innerText` 的退化风险，改用挂载树排除式读取并修复隐藏节点回退与块级换行；统一 `dom-branch-indicator.js` 的内联分支剥离逻辑（覆盖 `<nav>` 等非 `div/span` 容器、无按钮语义分支指示器及 DeepSeek/Manus 正文）。
+  - 优化 `findBranchIndicator` 与 `isSemanticBranchIndicatorNode` 热路径查询；补全 `marker-mutation-relevance.js` 对直接文本子节点、多层嵌套及外部工具栏插入的分支变更检测，并避免 `mutation.target` 向下扫描引发外层无关变更误触发。
+  - 验证：`pnpm check`（87 个文件）、`pnpm build` 与全量 `pnpm test` 全部通过。
+
 ## 2026-12-23
 
 - `1.11.0(489)` 优化评分提示卡片：参考 1.0 之前的设置页评分卡，恢复星标图标、加粗文案、整宽「立即评分」主按钮与右上角关闭按钮，并沿用现有明暗主题配色；触发条件与关闭逻辑不变。

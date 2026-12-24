@@ -1,7 +1,7 @@
 import { appendSanitizedChapterContent, parseChapterMarkdown } from "./chapter-markdown.js";
 import { appendIndexedChapterBlock } from "./indexed-chapter-content.js";
 import { chapterFragmentText } from "./sidepanel-chapter-content.js";
-import { isBranchControlGroup, readMessageBranches } from "./dom-branch-indicator.js";
+import { readMessageBranches, stripBranchIndicators } from "./dom-branch-indicator.js";
 
 // Export source messages, independently of the recognized chapter tree.
 export function collectDOMConversation({ document: doc, containers, users, title, url }) {
@@ -13,7 +13,7 @@ export function collectDOMConversation({ document: doc, containers, users, title
   const messages = entries.map(({ element, role, branch: presetBranch }) => {
     const branch = presetBranch || detectedBranches.get(element) || "";
     const source = element.cloneNode(true);
-    [...source.querySelectorAll("div, span")].filter(isBranchControlGroup).forEach((node) => node.remove());
+    stripBranchIndicators(source);
     source.querySelectorAll('button, [role="button"], [hidden], [aria-hidden="true"], script, style').forEach((node) => node.remove());
     const safe = doc.createElement("div");
     appendSanitizedChapterContent(safe, source, doc, url);

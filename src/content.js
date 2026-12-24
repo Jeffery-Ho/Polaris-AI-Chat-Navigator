@@ -7,7 +7,7 @@ import { createDOMIndexController } from "./dom-index-controller.js";
 import { createRenderContainment } from "./render-containment.js";
 import { normalizeHistoryMode } from "./history-mode.js";
 import { createDOMConversationSource } from "./dom-conversation-source.js";
-import { isBranchControlGroup, readMessageBranches } from "./dom-branch-indicator.js";
+import { findInlineBranchIndicatorNodes, readMessageBranches } from "./dom-branch-indicator.js";
 import { conversationReadingState } from "./conversation-reading-state.js";
 import { createLocateFlash } from "./locate-flash.js";
 import { chapterTreeText } from "./sidepanel-chapter-state.js";
@@ -3638,45 +3638,93 @@ export function initializeContent() {
     return firstLine.slice(0, MAX_USER_PREVIEW_LENGTH);
   }
 
-  function userMessageText(element) {
-    let source = element;
-    if (typeof isBranchControlGroup === "function" && element?.querySelector?.('button, [role="button"]')) {
-      const branchControls = Array.from(element.querySelectorAll("div, span")).filter(isBranchControlGroup);
-      if (branchControls.length) {
-        const clone = element.cloneNode(true);
-        Array.from(clone.querySelectorAll("div, span")).filter(isBranchControlGroup).forEach((node) => node.remove());
-        source = clone;
-      }
+  function readMountedElementText(node) {
+    if (!node) return "";
+    if (node.nodeType === 3) return node.textContent || "";
+    if (node.nodeType !== 1) return "";
+    if (node.matches('script, style, template, [hidden], [aria-hidden="true"]')) return "";
+    return typeof node.innerText === "string" ? node.innerText : (node.textContent || "");
+  }
+
+  function readElementTextExcluding(root, excludedNodes) {
+    if (!root) return "";
+    if (!excludedNodes?.length) {
+      return readMountedElementText(root);
     }
+    const excludedSet = new Set(excludedNodes);
+    const isBlockElement = (node) => node?.nodeType === 1
+      && /^(?:DIV|P|SECTION|ARTICLE|LI|UL|OL|BLOCKQUOTE|PRE|H[1-6]|TR|HEADER|FOOTER|NAV|ASIDE)$/i.test(node.tagName);
+    const readNode = (node) => {
+      if (!node) return "";
+      if (node.nodeType === 3) return node.textContent || "";
+      if (node.nodeType !== 1 || excludedSet.has(node)) return "";
+      if (node.matches('script, style, template, [hidden], [aria-hidden="true"]')) return "";
+      if (!excludedNodes.some((excluded) => node.contains(excluded))) {
+        return readMountedElementText(node);
+      }
+      const parts = [];
+      let prevWasBlock = false;
+      for (const child of node.childNodes) {
+        const piece = readNode(child);
+        if (!piece) continue;
+        const currIsBlock = isBlockElement(child);
+        if (parts.length && (currIsBlock || prevWasBlock) && !parts[parts.length - 1].endsWith("\n") && !piece.startsWith("\n")) {
+          parts.push("\n");
+        }
+        parts.push(piece);
+        prevWasBlock = currIsBlock;
+      }
+      return parts.join("");
+    };
+    return readNode(root);
+  }
+
+  function userMessageText(element) {
+    const excludedNodes = typeof findInlineBranchIndicatorNodes === "function"
+      ? findInlineBranchIndicatorNodes(element)
+      : [];
     if (isDeepSeekPage()) {
-      return deepseekUserMessageText(source);
+      if (excludedNodes.length) {
+        const body = element.querySelector(".ds-collapsible-text");
+        if (body) return readElementTextExcluding(body, excludedNodes);
+      }
+      return deepseekUserMessageText(element);
     }
     if (isManusPage()) {
-      return manusUserMessageText(source);
+      if (excludedNodes.length) {
+        const bubble = element.matches('[data-chat-question-bubble="true"]')
+          ? element
+          : element.querySelector('[data-chat-question-bubble="true"]');
+        const body = bubble?.querySelector(".chat-message-body");
+        if (body) return readElementTextExcluding(body, excludedNodes);
+      }
+      return manusUserMessageText(element);
     }
     if (isGeminiPage()) {
       for (const selector of GEMINI_USER_TEXT_SELECTOR.split(", ")) {
-        const textElements = Array.from(source.querySelectorAll(selector))
+        const textElements = Array.from(element.querySelectorAll(selector))
           .filter((candidate) => candidate instanceof HTMLElement);
         if (textElements.length === 0) {
           continue;
         }
         const text = textElements
-          .map((textElement) => textElement.innerText || textElement.textContent || "")
+          .map((textElement) => (excludedNodes.length
+            ? readElementTextExcluding(textElement, excludedNodes)
+            : (textElement.innerText || textElement.textContent || "")))
           .join("\n");
         if (text.trim()) {
           return text.replace(GEMINI_USER_ROLE_PREFIX_PATTERN, "");
         }
       }
     }
-    const text = source.innerText || source.textContent || "";
+    const text = readElementTextExcluding(element, excludedNodes);
     if (isGrokPage()) {
       // Grok puts a screen-reader role heading before the user's actual content.
-      const roleHeading = source.querySelector(":scope > h2.sr-only[data-no-copy]");
+      const roleHeading = element.querySelector(":scope > h2.sr-only[data-no-copy]");
       return roleHeading
-        ? Array.from(source.childNodes)
+        ? Array.from(element.childNodes)
           .filter((node) => node !== roleHeading)
-          .map((node) => node.innerText || node.textContent || "")
+          .map((node) => readElementTextExcluding(node, excludedNodes))
           .join("\n")
         : text;
     }
@@ -3888,6 +3936,9 @@ export function initializeContent() {
         }
       } else if (group.headings.length && !group.headings[0].branch) {
         group.headings[0].branch = group.assistantBranch;
+        if (group.assistantBranchElement) {
+          group.headings[0].branchTargetKey = markerKeyFor(group.assistantBranchElement);
+        }
       }
     });
 
@@ -4791,6 +4842,7 @@ export function initializeContent() {
     const markerKey = markerKeyForHeading(heading);
     const title = heading.title;
     const branch = heading.branch || "";
+    const branchTargetKey = heading.branchTargetKey || "";
     return {
       key: `ai:${markerKey}`,
       type: "ai",
@@ -4801,8 +4853,9 @@ export function initializeContent() {
       image: heading.image,
       attachment: heading.attachment,
       ...(branch ? { branch } : {}),
+      ...(branchTargetKey ? { branchTargetKey } : {}),
       width: markerWidthFor(title) + (branch ? 34 : 0),
-      signature: markerRenderSignature(["ai", heading.level, title, branch])
+      signature: markerRenderSignature(["ai", heading.level, title, branch, branchTargetKey])
     };
   }
 
@@ -5141,6 +5194,17 @@ export function initializeContent() {
     if (marker.dataset.markerItemType === "ai") {
       const markerKey = marker.dataset.markerKey || "";
       const heading = state.headings.find((item) => markerKeyForHeading(item) === markerKey);
+      if (event.target.closest(".gpt-paragraph-nav__branch-badge") && heading) {
+        const resolveTarget = () => {
+          const branchTarget = heading.branchTargetKey ? findBranchTargetElement(heading.branchTargetKey) : null;
+          return branchTarget?.isConnected ? branchTarget : heading.element;
+        };
+        const targetElement = resolveTarget();
+        if (targetElement?.isConnected && jumpToMarker({ element: targetElement }, "instant")) {
+          flashLocated(targetElement, resolveTarget);
+        }
+        return;
+      }
       if (!heading || !jumpToHeading(heading)) {
         if (heading) {
           showMarkerNotice(t("userMarker.replyNotLoaded"));
@@ -5176,11 +5240,12 @@ export function initializeContent() {
       return;
     }
     if (event.target.closest(".gpt-paragraph-nav__branch-badge")) {
-      const targetElement = group.assistantBranchElement?.isConnected
+      const resolveTarget = () => (group.user?.branchTargetKey && group.assistantBranchElement?.isConnected
         ? group.assistantBranchElement
-        : group.user?.element;
+        : group.user?.element);
+      const targetElement = resolveTarget();
       if (targetElement?.isConnected && jumpToMarker({ element: targetElement }, "instant")) {
-        flashLocated(targetElement, () => (group.assistantBranchElement?.isConnected ? group.assistantBranchElement : group.user?.element));
+        flashLocated(targetElement, resolveTarget);
       }
       return;
     }
@@ -5532,6 +5597,15 @@ export function initializeContent() {
     render();
   }
 
+  function findBranchTargetElement(markerKey) {
+    if (!markerKey) return null;
+    const branchGroup = state.markerGroups.find((group) => (
+      group.user?.branchTargetKey === markerKey
+      || group.headings.some((item) => item.branchTargetKey === markerKey)
+    ));
+    return branchGroup?.assistantBranchElement || null;
+  }
+
   function handleWindowCommand(message) {
     if (!message || typeof message.command !== "string") {
       return;
@@ -5677,10 +5751,10 @@ export function initializeContent() {
         publishWindowSnapshot();
         return { ok: true };
       }
-      const branchGroup = state.markerGroups.find((group) => group.user?.branchTargetKey === markerKey);
-      if (branchGroup?.assistantBranchElement?.isConnected && jumpToMarker({ element: branchGroup.assistantBranchElement }, "instant")) {
+      const branchTarget = findBranchTargetElement(markerKey);
+      if (branchTarget?.isConnected && jumpToMarker({ element: branchTarget }, "instant")) {
         recordDiagnosticEvent("locate_request", { kind: "branch", outcome: "moved" });
-        flashLocated(branchGroup.assistantBranchElement, () => state.markerGroups.find((group) => group.user?.branchTargetKey === markerKey)?.assistantBranchElement);
+        flashLocated(branchTarget, () => findBranchTargetElement(markerKey));
         return { ok: true };
       }
       const user = state.markerGroups.find((group) => group.user?.markerKey === markerKey)?.user;

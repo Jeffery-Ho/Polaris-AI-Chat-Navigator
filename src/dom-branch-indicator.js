@@ -58,25 +58,88 @@ export function branchFromControlGroup(node) {
   return isBranchControlGroup(node) ? shallowBranchControlMatch(node) : "";
 }
 
+const SEMANTIC_ATTR_SELECTOR = '[aria-label], [title], [data-testid*="branch" i], [data-testid*="version" i], [data-testid*="variant" i]';
+
+function collectControlGroupCandidates(scope) {
+  const candidates = new Set();
+  const buttons = scope.querySelectorAll(BUTTON_SELECTOR);
+  if (buttons.length) candidates.add(scope);
+  for (const button of buttons) {
+    let current = button.parentElement;
+    for (let depth = 0; current && depth < 4; current = current.parentElement, depth++) {
+      if (!scope.contains(current)) break;
+      candidates.add(current);
+      if (current === scope) break;
+    }
+  }
+  return candidates;
+}
+
+function collectSemanticCandidates(scope) {
+  const descendants = [...scope.querySelectorAll(SEMANTIC_ATTR_SELECTOR)];
+  return scope.matches?.(SEMANTIC_ATTR_SELECTOR) ? [scope, ...descendants] : descendants;
+}
+
+function semanticBranchFromNode(node) {
+  if (!node || node.nodeType !== 1) return "";
+  if (node.closest(`${HIDDEN_OR_OWNED_SELECTOR}, ${PROSE_BLOCK_SELECTOR}`)) return "";
+  const semantic = parseSemanticBranchLabel(node.getAttribute("aria-label") || "")
+    || parseSemanticBranchLabel(node.getAttribute("title") || "");
+  if (semantic) return semantic;
+  const testId = node.getAttribute("data-testid") || "";
+  if (/(?:branch|version|variant)/i.test(testId)) {
+    return parseBranchCounter(node.textContent || "");
+  }
+  return "";
+}
+
+export function isSemanticBranchIndicatorNode(node) {
+  if (!node || node.nodeType !== 1) return false;
+  if (!node.hasAttribute("aria-label") && !node.hasAttribute("title") && !node.hasAttribute("data-testid")) return false;
+  if (node.matches(`main, article, section, body, html, ${NON_CONTROL_CONTENT_SELECTOR}, ${HIDDEN_OR_OWNED_SELECTOR}`)) return false;
+  if (node.querySelector(NON_CONTROL_CONTENT_SELECTOR)) return false;
+  const branch = semanticBranchFromNode(node);
+  if (!branch) return false;
+  const rawText = nonButtonCounterText(node).trim();
+  return Boolean(parseBranchCounter(rawText) || (rawText.length <= 32 && parseSemanticBranchLabel(rawText)));
+}
+
+export function findBranchControlGroups(scope) {
+  if (!scope || scope.nodeType !== 1) return [];
+  const groups = [];
+  for (const node of collectControlGroupCandidates(scope)) {
+    if (isBranchControlGroup(node)) groups.push(node);
+  }
+  return groups;
+}
+
+export function findInlineBranchIndicatorNodes(scope) {
+  if (!scope || scope.nodeType !== 1) return [];
+  const hits = new Set(findBranchControlGroups(scope));
+  for (const node of collectSemanticCandidates(scope)) {
+    if (node !== scope && isSemanticBranchIndicatorNode(node)) hits.add(node);
+  }
+  return [...hits].filter((node) => node !== scope);
+}
+
+export function stripBranchIndicators(root) {
+  if (!root || root.nodeType !== 1) return false;
+  const nodes = findInlineBranchIndicatorNodes(root);
+  for (const node of nodes) node.remove();
+  return nodes.length > 0;
+}
+
 export function findBranchIndicator(scope, { claimedNodes = null } = {}) {
   if (!scope || scope.nodeType !== 1) return null;
-  const candidates = [scope, ...scope.querySelectorAll("*")];
-  for (const node of candidates) {
+  for (const node of collectControlGroupCandidates(scope)) {
     if (claimedNodes?.has(node)) continue;
     const branch = branchFromControlGroup(node);
     if (branch) return { branch, node };
   }
-  for (const node of candidates) {
+  for (const node of collectSemanticCandidates(scope)) {
     if (claimedNodes?.has(node)) continue;
-    if (node.closest(`${HIDDEN_OR_OWNED_SELECTOR}, ${PROSE_BLOCK_SELECTOR}`)) continue;
-    const semantic = parseSemanticBranchLabel(node.getAttribute("aria-label") || "")
-      || parseSemanticBranchLabel(node.getAttribute("title") || "");
-    if (semantic) return { branch: semantic, node };
-    const testId = node.getAttribute("data-testid") || "";
-    if (/(?:branch|version|variant)/i.test(testId)) {
-      const counter = parseBranchCounter(node.textContent || "");
-      if (counter) return { branch: counter, node };
-    }
+    const branch = semanticBranchFromNode(node);
+    if (branch) return { branch, node };
   }
   return null;
 }

@@ -281,11 +281,11 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
   const status = () => ({ phase, coverage, title, count: records.size, total: phase === "complete" && coverage === "complete" ? records.size : null, revision, error });
 
   function pruneDivergedHistory(ids, normalized, { older = false, atConversationStart = false } = {}) {
-    if (!order.length || !ids.length) return { baseOrder: order, pruned: false };
+    if (!order.length || !ids.length || older) return { baseOrder: order, pruned: false };
     const orderIndex = new Map(order.map((id, index) => [id, index]));
     const incomingSet = new Set(ids);
     if (!ids.some((id) => orderIndex.has(id))) {
-      if (!older && atConversationStart && Boolean(normalized.get(ids[0])?.branch || records.get(order[0])?.branch)) {
+      if (atConversationStart && Boolean(normalized.get(ids[0])?.branch || records.get(order[0])?.branch)) {
         records.clear();
         observedNext.clear();
         return { baseOrder: [], pruned: true };
@@ -303,10 +303,11 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       if (anchorPos === undefined) continue;
       const previous = records.get(id);
       const next = normalized.get(id);
+      const contentChanged = Boolean(previous && next && previous.anchorText !== next.anchorText);
       const branchSwitchedOnSameId = Boolean(previous && next && (
         (previous.branch && next.branch && previous.branch !== next.branch)
-        || (!previous.branch && next.branch)
-        || (previous.role === "user" && previous.fingerprint !== next.fingerprint)
+        || (Boolean(next.branch) && contentChanged)
+        || (previous.role === "user" && contentChanged)
       ));
       if (branchSwitchedOnSameId && !hasKnownTrailingAnchor(index + 1, anchorPos)) {
         cutoff = Math.min(cutoff, anchorPos + 1);

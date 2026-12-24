@@ -9,6 +9,7 @@ import {
 } from "../src/dom-branch-indicator.js";
 import { createDOMConversationSource } from "../src/dom-conversation-source.js";
 import { createDOMIndexController } from "../src/dom-index-controller.js";
+import { createConversationIndex } from "../src/conversation-index.js";
 import { buildConversationExport, collectDOMConversation } from "../src/conversation-export.js";
 
 test("parseBranchCounter and parseSemanticBranchLabel accept valid multi-branch ratios and reject non-branches", () => {
@@ -250,6 +251,105 @@ test("editing the very first prompt replaces the root branch in retained mode wi
     assert.equal((await controller.search("旧根分支回答")).total, 0);
   } finally {
     controller.dispose();
+    dom.window.close();
+  }
+});
+
+test("older backfill and late-rendered branch or image updates do not prune newer retained history", async () => {
+  const index = createConversationIndex({ platform: "chatgpt" });
+  const textBlock = (value) => ({ type: "paragraph", children: [{ type: "text", value }] });
+  try {
+    await index.upsertMessages([
+      { id: "u2", role: "user", blocks: [textBlock("Second question"), { type: "image", src: "https://cdn.example/placeholder.png", alt: "shot" }] },
+      { id: "a2", role: "assistant", blocks: [textBlock("Second answer")] },
+      { id: "u3", role: "user", blocks: [textBlock("Third question")] },
+      { id: "a3", role: "assistant", blocks: [textBlock("Third answer")] }
+    ]);
+
+    // Backfilling older messages where the overlapping boundary message newly acquires a branch badge
+    // or finishes lazy-loading an image must keep newer messages intact.
+    await index.upsertMessages([
+      { id: "u1", role: "user", blocks: [textBlock("First question")] },
+      { id: "a1", role: "assistant", blocks: [textBlock("First answer")] },
+      { id: "u2", role: "user", branch: "2/2", blocks: [textBlock("Second question"), { type: "image", src: "https://cdn.example/full.png", alt: "shot" }] }
+    ], { older: true });
+
+    assert.deepEqual(index.messageIds(), ["u1", "a1", "u2", "a2", "u3", "a3"]);
+
+    // Non-backfill partial viewport update where a message's branch badge mounts late or image alt/src finishes loading
+    // without changing anchorText must not prune trailing retained messages (even when the message already has a branch).
+    await index.upsertMessages([
+      { id: "u1", role: "user", branch: "1/2", blocks: [textBlock("First question")] }
+    ]);
+    await index.upsertMessages([
+      { id: "u2", role: "user", branch: "2/2", blocks: [textBlock("Second question"), { type: "image", src: "https://cdn.example/full-hd.png", alt: "updated screenshot" }] }
+    ]);
+
+    assert.deepEqual(index.messageIds(), ["u1", "a1", "u2", "a2", "u3", "a3"]);
+
+    // Same-ID assistant reuse where branch badge mounts before body content swaps must prune once content updates.
+    await index.upsertMessages([
+      { id: "a2", role: "assistant", branch: "2/2", blocks: [textBlock("Second answer")] }
+    ]);
+    assert.deepEqual(index.messageIds(), ["u1", "a1", "u2", "a2", "u3", "a3"]);
+
+    await index.upsertMessages([
+      { id: "a2", role: "assistant", branch: "2/2", blocks: [textBlock("Regenerated second answer")] }
+    ]);
+    assert.deepEqual(index.messageIds(), ["u1", "a1", "u2", "a2"]);
+  } finally {
+    index.dispose();
+  }
+});
+
+test("nav-wrapped and semantic branch indicators are detected and stripped from parsed blocks and DOM exports", () => {
+  const dom = new JSDOM(`
+    <main>
+      <div class="segment-user" data-message-id="u1">
+        <p>说明缓存策略</p>
+        <nav class="branch-nav"><button type="button">&lt;</button><span>2 / 2</span><button type="button">&gt;</button></nav>
+      </div>
+      <div class="segment-assistant" data-message-id="a1">
+        <div class="markdown">
+          <h2>缓存分层</h2>
+          <p>内存与持久化</p>
+          <span data-testid="branch-counter">2/3</span>
+          <span aria-label="Version 2 of 3">Version 2 of 3</span>
+        </div>
+      </div>
+    </main>
+  `, { url: "https://chatgpt.com/c/nav-branch" });
+
+  try {
+    const doc = dom.window.document;
+    const read = createDOMConversationSource({
+      window: dom.window,
+      platform: "chatgpt",
+      readContainers: () => ({
+        userContainers: [...doc.querySelectorAll(".segment-user")],
+        assistantContainers: [...doc.querySelectorAll(".markdown")]
+      })
+    });
+    const result = read();
+    assert.equal(result.messages[0].branch, "2/2");
+    assert.equal(result.messages[0].blocks.length, 1);
+    assert.equal(result.messages[0].blocks[0].children[0].value, "说明缓存策略");
+    assert.equal(result.messages[1].branch, "2/3");
+    assert.equal(result.messages[1].blocks.some((b) => JSON.stringify(b).includes("2/3")), false);
+
+    const exported = collectDOMConversation({
+      document: doc,
+      containers: [...doc.querySelectorAll(".markdown")],
+      users: [{ element: doc.querySelector(".segment-user") }],
+      title: "Nav Branch Chat",
+      url: "https://chatgpt.com/c/nav-branch"
+    });
+    assert.equal(exported.messages[0].branch, "2/2");
+    assert.equal(exported.messages[0].text, "说明缓存策略");
+    assert.equal(exported.messages[1].branch, "2/3");
+    assert.doesNotMatch(exported.messages[1].text, /2\/3/);
+    assert.doesNotMatch(exported.messages[1].text, /Version 2 of 3/);
+  } finally {
     dom.window.close();
   }
 });
