@@ -169,7 +169,8 @@ function normalizeBlocks(nodes, depth = 0) {
 
 function structuredRecordFor(source, previous, imagePlaceholder) {
   if (typeof source?.id !== "string" || !source.id || !["user", "assistant"].includes(source.role) || !Array.isArray(source.blocks)
-    || source.replyTo !== undefined && typeof source.replyTo !== "string") throw new Error("unsupported-format");
+    || source.replyTo !== undefined && typeof source.replyTo !== "string"
+    || source.branch !== undefined && typeof source.branch !== "string") throw new Error("unsupported-format");
   const blocks = structuredClone(source.blocks);
   let imageOrdinal = 0; let attachmentOrdinal = 0;
   visitConversationImages(blocks, (image) => { image.imageKey = `${source.id}:image:${imageOrdinal++}`; });
@@ -178,14 +179,16 @@ function structuredRecordFor(source, previous, imagePlaceholder) {
   try { normalizedBlocks = normalizeBlocks(blocks); } catch { throw new Error("unsupported-format"); }
   const markdown = typeof source.markdown === "string" ? source.markdown : "";
   const replyTo = typeof source.replyTo === "string" ? source.replyTo : undefined;
-  const signature = JSON.stringify([source.role, markdown, normalizedBlocks, replyTo]);
+  const branch = typeof source.branch === "string" && source.branch ? source.branch : undefined;
+  const signature = JSON.stringify([source.role, markdown, normalizedBlocks, replyTo, branch]);
   let hash = 2166136261;
   for (let i = 0; i < signature.length; i++) hash = Math.imul(hash ^ signature.charCodeAt(i), 16777619);
   const projected = { id: source.id, role: source.role, time: typeof source.time === "number" ? source.time : null,
     blocks: normalizedBlocks, markdown, text: "", anchorText: "", searchText: "", fingerprint: `structured:${signature.length}:${hash >>> 0}`,
+    ...(branch !== undefined ? { branch } : {}),
     ...(replyTo !== undefined ? { replyTo } : {}) };
   if (previous?.fingerprint === projected.fingerprint && previous.markdown === projected.markdown && previous.role === projected.role
-    && previous.replyTo === projected.replyTo && JSON.stringify(previous.blocks) === JSON.stringify(projected.blocks))
+    && previous.replyTo === projected.replyTo && previous.branch === projected.branch && JSON.stringify(previous.blocks) === JSON.stringify(projected.blocks))
     return previous.time === projected.time ? previous : { ...previous, time: projected.time };
   projected.text = projected.blocks.map((block) => blockText(block, imagePlaceholder)).join("\n\n");
   projected.anchorText = normalizeAnchorText(projected.blocks.map(blockAnchorText).join(""));
@@ -266,6 +269,7 @@ function compactRecord(record) {
 export function createConversationIndex({ platform = "chatgpt", yieldTask = () => new Promise((resolve) => setTimeout(resolve, 0)), imagePlaceholder = "[Image]", maxRichRecords = DEFAULT_MAX_RICH_RECORDS } = {}) {
   let records = new Map();
   let order = [];
+  const observedNext = new Map();
   let title = "";
   let revision = 0;
   let phase = "loading";
@@ -276,7 +280,67 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
   const notify = () => { revision++; listeners.forEach((listener) => listener(status())); };
   const status = () => ({ phase, coverage, title, count: records.size, total: phase === "complete" && coverage === "complete" ? records.size : null, revision, error });
 
-  async function upsertMessages(messages, { complete = true, replace = false, older = false, coverage: nextCoverage = "loaded", signal, onProgress, progressive = false, unchangedIds = new Set() } = {}) {
+  function pruneDivergedHistory(ids, normalized, { older = false, atConversationStart = false } = {}) {
+    if (!order.length || !ids.length || older) return { baseOrder: order, pruned: false };
+    const orderIndex = new Map(order.map((id, index) => [id, index]));
+    const incomingSet = new Set(ids);
+    if (!ids.some((id) => orderIndex.has(id))) {
+      if (atConversationStart && Boolean(normalized.get(ids[0])?.branch || records.get(order[0])?.branch)) {
+        records.clear();
+        observedNext.clear();
+        return { baseOrder: [], pruned: true };
+      }
+      return { baseOrder: order, pruned: false };
+    }
+
+    let cutoff = Infinity;
+    const hasKnownTrailingAnchor = (fromWindowIndex, anchorOrderPos) =>
+      ids.slice(fromWindowIndex).some((laterId) => (orderIndex.get(laterId) ?? -1) > anchorOrderPos);
+
+    for (let index = 0; index < ids.length; index++) {
+      const id = ids[index];
+      const anchorPos = orderIndex.get(id);
+      if (anchorPos === undefined) continue;
+      const previous = records.get(id);
+      const next = normalized.get(id);
+      const contentChanged = Boolean(previous && next && previous.anchorText !== next.anchorText);
+      const branchSwitchedOnSameId = Boolean(previous && next && (
+        (previous.branch && next.branch && previous.branch !== next.branch)
+        || (Boolean(next.branch) && contentChanged)
+        || (previous.role === "user" && contentChanged)
+      ));
+      if (branchSwitchedOnSameId && !hasKnownTrailingAnchor(index + 1, anchorPos)) {
+        cutoff = Math.min(cutoff, anchorPos + 1);
+      }
+      if (index + 1 >= ids.length) continue;
+      const nextInWindow = ids[index + 1];
+      const priorNext = observedNext.get(id);
+      const replacedContiguousSuccessor = Boolean(priorNext && priorNext !== nextInWindow && !incomingSet.has(priorNext));
+      const branchedIntoNewSuccessor = !orderIndex.has(nextInWindow) && Boolean(normalized.get(nextInWindow)?.branch);
+      if ((replacedContiguousSuccessor || branchedIntoNewSuccessor) && !hasKnownTrailingAnchor(index + 1, anchorPos)) {
+        cutoff = Math.min(cutoff, anchorPos + 1);
+      }
+    }
+
+    if (cutoff >= order.length) return { baseOrder: order, pruned: false };
+    const removed = new Set();
+    const baseOrder = order.filter((id, pos) => {
+      if (pos < cutoff || incomingSet.has(id)) return true;
+      removed.add(id);
+      return false;
+    });
+    if (!removed.size) return { baseOrder: order, pruned: false };
+    for (const id of removed) {
+      records.delete(id);
+      observedNext.delete(id);
+    }
+    for (const [key, value] of observedNext) {
+      if (removed.has(value)) observedNext.delete(key);
+    }
+    return { baseOrder, pruned: true };
+  }
+
+  async function upsertMessages(messages, { complete = true, replace = false, older = false, atConversationStart = false, coverage: nextCoverage = "loaded", signal, onProgress, progressive = false, unchangedIds = new Set() } = {}) {
     if (!Array.isArray(messages)) throw new Error("unsupported-format");
     const publishInitial = progressive && !records.size;
     if (publishInitial) { phase = "loading"; coverage = "loaded"; error = ""; }
@@ -287,7 +351,7 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
       const previous = normalized.get(message?.id) || records.get(message?.id);
       const reuse = unchangedIds.has(message?.id) && previous && previous.role === message.role
-        && previous.replyTo === message.replyTo && previous.markdown === (message.markdown || "")
+        && previous.replyTo === message.replyTo && previous.branch === message.branch && previous.markdown === (message.markdown || "")
         && previous.time === (typeof message.time === "number" ? message.time : null);
       const record = reuse ? previous : structuredRecordFor(message, previous, imagePlaceholder);
       normalized.set(record.id, record);
@@ -305,13 +369,17 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
     onProgress?.({ count: processed, total: messages.length });
     const ids = [...normalized.keys()];
-    const nextOrder = replace ? ids : mergeMountedOrder(order, ids, older);
+    const { baseOrder, pruned } = replace
+      ? { baseOrder: [], pruned: false }
+      : pruneDivergedHistory(ids, normalized, { older, atConversationStart });
+    const nextOrder = replace ? ids : mergeMountedOrder(baseOrder, ids, older);
     const nextPhase = complete ? "complete" : "loading";
     nextCoverage = nextCoverage === "complete" ? "complete" : "loaded";
-    const changed = publishInitial && normalized.size > 0 || nextPhase !== phase || nextCoverage !== coverage || Boolean(error) || nextOrder.length !== order.length
+    const changed = pruned || publishInitial && normalized.size > 0 || nextPhase !== phase || nextCoverage !== coverage || Boolean(error) || nextOrder.length !== order.length
       || nextOrder.some((id, index) => id !== order[index]) || [...normalized].some(([id, record]) => records.get(id) !== record);
-    if (replace) { records = new Map(); }
+    if (replace) { records = new Map(); observedNext.clear(); }
     for (const [id, record] of normalized) records.set(id, record);
+    for (let index = 0; index < ids.length - 1; index++) observedNext.set(ids[index], ids[index + 1]);
     if (Number.isSafeInteger(maxRichRecords) && maxRichRecords > 0 && nextOrder.length > maxRichRecords) {
       const cutoff = nextOrder.length - maxRichRecords;
       for (let i = 0; i < cutoff; i++) {
@@ -352,6 +420,7 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       const imageUrls = [...new Set(images.map((image) => image.src).filter((src) => /^(?:https:\/\/|blob:https:\/\/|data:image\/(?:png|apng|jpe?g|gif|webp|avif|bmp|x-icon)(?:;|,))/i.test(src)))];
       const item = { key: rootKey, markerKey: rootKey, groupKey: rootKey, type: "user", title: title || "[Attachment]", preview: title, isExpanded: true,
         imageUrls, thumbnailSrc: imageUrls[0] || "", imageCount: images.length, attachments,
+        ...(record.branch ? { branch: record.branch } : {}),
         isImageOnly: images.length > 0 && !attachments.length && !record.blocks.map((block) => blockText(block, "", true)).join("").trim() };
       const fragment = { role: "user", title, contents, extraTargets, item };
       byConfig.set(configKey, fragment);
@@ -425,6 +494,7 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       chapterByKey.set(rootKey, { markerKey: rootKey, sourceKey: rootKey, parentKey: "",
         title: fragment.title, synthetic: true, contents: [] });
     }
+    const userItemByKey = new Map();
     for (const id of order) {
       const record = records.get(id);
       const rootKey = `index:${id}`;
@@ -441,11 +511,20 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
         root.synthetic = true;
         for (const [targetKey, targetValue] of fragment.extraTargets) targets.set(targetKey, targetValue);
         root.contents.unshift(...fragment.contents);
-        items.push({ ...fragment.item });
+        const userItem = { ...fragment.item };
+        items.push(userItem);
+        userItemByKey.set(rootKey, userItem);
         chapters.push(root);
         continue;
       }
       if (fragment.hasContent) replyGroups.add(groupKey);
+      const ownerUserItem = groupKey ? userItemByKey.get(groupKey) : null;
+      let pendingAssistantBranch = record.branch || "";
+      if (pendingAssistantBranch && ownerUserItem && !ownerUserItem.branch) {
+        ownerUserItem.branch = pendingAssistantBranch;
+        ownerUserItem.branchTargetKey = rootKey;
+        pendingAssistantBranch = "";
+      }
       // Like DOM chapters, an answer belongs to its user's chapter, so preamble
       // and code-only answers need no untitled "Full text" wrapper. Only an
       // answer without a user message keeps its own synthetic root.
@@ -457,7 +536,10 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
         let representedByTitle = false;
         for (const { key, candidate, target, isHeading } of entry.candidates) {
           targets.set(key, target);
-          items.push({ key, markerKey: key, groupKey, type: "ai", ...candidate, preview: candidate.title });
+          const aiItem = { key, markerKey: key, groupKey, type: "ai", ...candidate, preview: candidate.title,
+            ...(pendingAssistantBranch ? { branch: pendingAssistantBranch, branchTargetKey: rootKey } : {}) };
+          pendingAssistantBranch = "";
+          items.push(aiItem);
           if (!isHeading) continue;
           while (stack.length && stack.at(-1).level >= candidate.level) stack.pop();
           const parentNode = stack.at(-1)?.node || base;
@@ -504,6 +586,7 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
 
   return {
     upsertMessages, getOutline, search, status,
+    messageIds: () => [...order],
     messageChapter(id, title = "") {
       const record = records.get(id);
       return record ? { markerKey: `index:${id}`, sourceKey: `index:${id}`, parentKey: "", title: title || record.text.slice(0, 80),
@@ -514,8 +597,8 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
       const allowed = messageIds ? new Set(messageIds) : null;
       const ids = allowed ? order.filter((id) => allowed.has(id)) : order;
       return { title, scope: allowed ? "selection" : (scope === "loaded" || coverage !== "complete" ? "loaded" : "complete"), messages: ids.map((id) => {
-        const { role, markdown, text, blocks } = records.get(id);
-        return { role, markdown, text, blocks };
+        const { role, branch, markdown, text, blocks } = records.get(id);
+        return { role, markdown, text, blocks, ...(branch ? { branch } : {}) };
       }) };
     },
     image(imageKey) {
@@ -528,6 +611,6 @@ export function createConversationIndex({ platform = "chatgpt", yieldTask = () =
     subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
     fail(reason) { error = reason; phase = records.size ? "partial" : "error"; notify(); },
     setTitle(value) { if (value && title !== value) { title = value; notify(); } },
-    dispose() { records.clear(); order = []; listeners.clear(); }
+    dispose() { records.clear(); order = []; observedNext.clear(); listeners.clear(); }
   };
 }

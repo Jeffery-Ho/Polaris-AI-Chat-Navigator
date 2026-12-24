@@ -80,7 +80,7 @@ export function initializeSidepanel() {
     searchOccurrenceIndex: 0,
     pinnedByRoute: {},
     positiveActions: { jumps: 0, exports: 0, dismissedAt: 0 },
-    fullSearch: { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false },
+    fullSearch: { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false, failed: false },
     chapterQuery: "",
     chaptersStatus: "idle",
     treeChapters: [],
@@ -167,11 +167,17 @@ export function initializeSidepanel() {
     const banner = element("aside", "rating-nudge");
     banner.setAttribute("role", "region");
     banner.setAttribute("aria-label", locale === "zh" ? "评价推荐" : "Rate Polaris");
+    const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    icon.setAttribute("class", "rating-nudge-icon");
+    icon.setAttribute("viewBox", "0 0 24 24");
+    icon.setAttribute("aria-hidden", "true");
+    const star = document.createElementNS(icon.namespaceURI, "path");
+    star.setAttribute("d", "M12 2.75l2.84 5.76 6.36.92-4.6 4.48 1.09 6.34L12 17.26 6.31 20.25 7.4 13.91 2.8 9.43l6.36-.92L12 2.75Z");
+    icon.append(star);
     const copy = element("p", "rating-nudge-copy", locale === "zh"
-      ? "Polaris 帮到你了吗？欢迎前往商店留下评价。"
-      : "Finding Polaris helpful? A quick store review helps others discover it.");
-    const actions = element("div", "rating-nudge-actions");
-    const rateLink = element("a", "secondary-button rating-nudge-cta", locale === "zh" ? "去评分" : "Rate Polaris");
+      ? "喜欢 Polaris？花几秒评个分，对我们非常重要！"
+      : "Love Polaris? A quick rating makes a huge difference!");
+    const rateLink = element("a", "rating-nudge-cta", locale === "zh" ? "立即评分 →" : "Rate Now →");
     rateLink.href = storeRatingUrl(navigator, chrome.runtime);
     rateLink.target = "_blank";
     rateLink.rel = "noopener noreferrer";
@@ -180,15 +186,16 @@ export function initializeSidepanel() {
       persistLocalPreference(POSITIVE_ACTIONS_STORAGE_KEY, state.positiveActions);
       render();
     });
-    const dismiss = element("button", "rating-nudge-close", locale === "zh" ? "暂不" : "Dismiss");
+    const dismiss = element("button", "rating-nudge-close", "×");
     dismiss.type = "button";
+    dismiss.title = locale === "zh" ? "关闭评分提醒" : "Dismiss rating reminder";
+    dismiss.setAttribute("aria-label", dismiss.title);
     dismiss.addEventListener("click", () => {
       state.positiveActions = { ...state.positiveActions, dismissedAt: Date.now() };
       persistLocalPreference(POSITIVE_ACTIONS_STORAGE_KEY, state.positiveActions);
       render();
     });
-    actions.append(rateLink, dismiss);
-    banner.append(copy, actions);
+    banner.append(icon, copy, dismiss, rateLink);
     return banner;
   }
 
@@ -474,6 +481,12 @@ export function initializeSidepanel() {
     showIndexNotice(response?.reason, { markerKey });
   }
 
+  function resetFullSearch() {
+    window.clearTimeout(searchTimer);
+    searchTimer = 0;
+    state.fullSearch = { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false, failed: false };
+  }
+
   function requestFullSearch(append = false) {
     const index = state.snapshot?.conversationIndex;
     if (!supportsIndexedSearch(state.snapshot) || !state.markerQuery.trim()) return;
@@ -482,7 +495,7 @@ export function initializeSidepanel() {
     if (!append && state.fullSearch.key === key) return;
     const offset = append ? state.fullSearch.items.length : 0;
     if (!append) state.searchOccurrenceIndex = 0;
-    state.fullSearch = { ...state.fullSearch, key, loading: true, ...(append ? {} : { items: [], total: 0, totalOccurrences: 0, hasMore: false }) };
+    state.fullSearch = { ...state.fullSearch, key, loading: true, failed: false, ...(append ? {} : { items: [], total: 0, totalOccurrences: 0, hasMore: false }) };
     window.clearTimeout(searchTimer);
     const query = state.markerQuery;
     const route = state.routeKey; const tab = state.sourceTabId;
@@ -490,12 +503,18 @@ export function initializeSidepanel() {
       try {
         const result = await chrome.runtime.sendMessage({ type: "POLARIS_WINDOW_COMMAND", command: "search-conversation", query, offset, role,
           expectedTabId: tab, expectedRouteKey: route, generation: index.generation, expectResult: true });
-        if (state.fullSearch.key !== key || state.routeKey !== route || state.sourceTabId !== tab || state.snapshot?.conversationIndex?.generation !== result?.generation) return;
+        if (state.fullSearch.key !== key || state.routeKey !== route || state.sourceTabId !== tab) return;
+        if (result?.generation !== undefined && state.snapshot?.conversationIndex?.generation !== result.generation) return;
+        if (!Array.isArray(result?.items)) {
+          state.fullSearch = { ...state.fullSearch, key, loading: false, failed: !append };
+          render();
+          return;
+        }
         state.fullSearch = { key, items: append ? [...state.fullSearch.items, ...result.items] : result.items,
-          total: result.total, totalOccurrences: result.totalOccurrences || 0, hasMore: result.hasMore, loading: false };
+          total: result.total, totalOccurrences: result.totalOccurrences || 0, hasMore: result.hasMore, loading: false, failed: false };
         render();
       } catch {
-        if (state.fullSearch.key === key) { state.fullSearch.loading = false; render(); }
+        if (state.fullSearch.key === key) { state.fullSearch = { ...state.fullSearch, loading: false, failed: !append }; render(); }
       }
     }, append ? 0 : 150);
   }
@@ -973,7 +992,7 @@ export function initializeSidepanel() {
     }
     const query = state.markerQuery.trim();
     if (!query) return [];
-    const fullSearch = supportsIndexedSearch(snapshot);
+    const fullSearch = supportsIndexedSearch(snapshot) && !state.fullSearch.failed;
     if (fullSearch) {
       const source = state.searchScope === "pinned"
         ? state.fullSearch.items.filter((item) => matchesPinnedScope(item.markerKey))
@@ -984,7 +1003,8 @@ export function initializeSidepanel() {
           ? item.snippets
           : [{ parts: item.parts, matchIndex: 0 }];
         snippets.forEach((snippet, snippetIndex) => {
-          matches.push({ kind: "indexed", key: item.key, markerKey: item.markerKey, snippetIndex, parts: snippet.parts });
+          const parts = Array.isArray(snippet) ? snippet : snippet?.parts;
+          matches.push({ kind: "indexed", key: item.key, markerKey: item.markerKey, snippetIndex, parts });
         });
       }
       return matches;
@@ -1048,6 +1068,64 @@ export function initializeSidepanel() {
         parts: isCurrent && activeOcc.parts ? activeOcc.parts : item.parts
       };
     });
+  }
+
+  function createBranchBadgeSvg() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", "M6 3v12M18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm12-12a9 9 0 0 1-9 9");
+    svg.appendChild(path);
+    return svg;
+  }
+
+  function markerRowLabel(row, item, label) {
+    // Badges inside a button row are not separately focusable, so the row itself announces the branch.
+    if (!item.branch || row.tagName !== "BUTTON") return label;
+    return `${label} · ${locale === "zh" ? "分支" : "Branch"} ${item.branch}`;
+  }
+
+  function syncMarkerBranchBadge(row, item, { indexed = false } = {}) {
+    const existing = row.querySelector(":scope > .maker-branch-badge");
+    const branch = typeof item?.branch === "string" ? item.branch : "";
+    if (!branch || !["user", "ai"].includes(item?.type)) {
+      existing?.remove();
+      return;
+    }
+    const nestedInButton = row.tagName === "BUTTON";
+    let badge = existing;
+    if (!(badge instanceof HTMLElement) || (nestedInButton ? badge.tagName === "BUTTON" : badge.tagName !== "BUTTON")) {
+      existing?.remove();
+      badge = element(nestedInButton ? "span" : "button", "maker-branch-badge");
+      if (!nestedInButton) badge.type = "button";
+      badge.append(createBranchBadgeSvg(), element("span", "maker-branch-text"));
+      badge.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const targetKey = badge.dataset.branchTargetKey || "";
+        if (!targetKey) return;
+        if (badge.dataset.branchIndexed === "true") {
+          void locateIndexed(targetKey).catch(showIndexNotice);
+        } else {
+          send({ command: "jump-to-marker", markerKey: targetKey });
+          recordPositiveAction("jump");
+        }
+      });
+      const before = row.querySelector(":scope > .maker-retained-dot, :scope > .maker-pin-button");
+      if (before) row.insertBefore(badge, before);
+      else row.append(badge);
+    }
+    const targetKey = item.branchTargetKey || item.markerKey || "";
+    badge.dataset.branch = branch;
+    badge.dataset.branchTargetKey = targetKey;
+    badge.dataset.branchIndexed = String(Boolean(indexed));
+    badge.querySelector(".maker-branch-text").textContent = branch;
+    const hint = locale === "zh"
+      ? `分支 ${branch}${targetKey ? " · 点击定位消息" : ""}`
+      : `Branch ${branch}${targetKey ? " · Click to locate message" : ""}`;
+    badge.title = hint;
+    if (!nestedInButton) badge.setAttribute("aria-label", hint);
   }
 
   function syncMarkerPinButton(row, markerKey, label) {
@@ -1130,7 +1208,10 @@ export function initializeSidepanel() {
       cancelIndexedLocation(); document.querySelector(".index-notice")?.remove();
       state.searchOccurrenceIndex = 0;
       if (isChapterSearch) state.chapterQuery = "";
-      else state.markerQuery = "";
+      else {
+        state.markerQuery = "";
+        resetFullSearch();
+      }
       render();
       focusSearchInput();
     });
@@ -1140,7 +1221,10 @@ export function initializeSidepanel() {
         clear.hidden = !value;
         state.searchOccurrenceIndex = 0;
         if (state.activeTab === "chapters") state.chapterQuery = value;
-        else state.markerQuery = value;
+        else {
+          state.markerQuery = value;
+          if (!value.trim()) resetFullSearch();
+        }
       },
       onCommit: () => {
         render();
@@ -1238,7 +1322,7 @@ export function initializeSidepanel() {
 
       if (input.value.trim()) {
         const occurrences = computeSearchOccurrences(snapshot);
-        const reportedTotal = isFullSearch && state.searchScope !== "pinned"
+        const reportedTotal = isFullSearch && !state.fullSearch.failed && state.searchScope !== "pinned"
           ? Math.max(occurrences.length, Number(state.fullSearch.totalOccurrences) || 0)
           : occurrences.length;
         const clamped = occurrences.length ? Math.min(state.searchOccurrenceIndex, occurrences.length - 1) : 0;
@@ -1399,8 +1483,9 @@ export function initializeSidepanel() {
     if (snapshot.conversationIndex && snapshot.hasConversation && (!snapshot.conversationLoading || snapshot.conversationIndex.count > 0) && !emptyFailure) {
       windowMarkerListReconciler.reset(); markerStreamingIndicator.reset();
       const searching = Boolean(state.markerQuery.trim());
-      const fullSearch = searching && supportsIndexedSearch(snapshot);
-      if (fullSearch) requestFullSearch();
+      const indexedSearch = searching && supportsIndexedSearch(snapshot);
+      if (indexedSearch) requestFullSearch();
+      const fullSearch = indexedSearch && !state.fullSearch.failed;
       const scopedBase = filterMarkerItemsByScope(snapshot.markerItems || [], state.searchScope);
       const indexedSearchBase = filterMarkerItemsByScope(snapshot.allMarkerItems || snapshot.markerItems || [], state.searchScope);
       const rawItems = !searching
@@ -1537,11 +1622,11 @@ export function initializeSidepanel() {
     row.className = `maker-card maker-card-${item.type === "result" ? "ai index-search-result" : item.type}${item.isExpanded ? " is-expanded" : ""}${item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey ? " is-active" : ""}${item.retainedOnly ? " is-retained-only" : ""}${pinned ? " is-pinned" : ""}${item.isSearchCurrent ? " is-search-current" : ""}`;
     row.dataset.markerRenderKey = item.key;
     row.dataset.availability = item.retainedOnly ? "retained" : "mounted";
-    row.setAttribute("aria-label", item.image ? (locale === "zh" ? "图片" : "Image") : item.title || item.preview || "Maker");
+    row.setAttribute("aria-label", markerRowLabel(row, item, item.image ? (locale === "zh" ? "图片" : "Image") : item.title || item.preview || "Maker"));
     row.dataset.groupKey = item.groupKey || "";
     if (item.retainedOnly) row.title = locale === "zh" ? "已记忆（当前未在页面挂载），点击尝试定位" : "Retained in memory (unmounted on page); click to locate";
     else if (row.title) row.removeAttribute("title");
-    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments, Boolean(item.retainedOnly), pinned, Boolean(item.isSearchCurrent)]);
+    const signature = JSON.stringify([item.title, item.preview, item.parts, item.count, item.isExpanded, item.remainder, item.image, item.thumbnailSrc, item.imageCount, item.isImageOnly, item.attachments, item.branch || "", item.branchTargetKey || "", Boolean(item.retainedOnly), pinned, Boolean(item.isSearchCurrent)]);
     if (row.dataset.indexSignature === signature) return;
     row.dataset.indexSignature = signature;
     const copy = element("span", "maker-copy");
@@ -1588,6 +1673,7 @@ export function initializeSidepanel() {
       if (item.type === "user") copy.querySelector(".maker-user-toggle").append(chevron);
       else { row.append(chevron); row.setAttribute("aria-expanded", String(Boolean(item.isExpanded))); }
     }
+    syncMarkerBranchBadge(row, item, { indexed: true });
     if (item.markerKey && ["ai", "result", "user"].includes(item.type)) {
       syncMarkerPinButton(row, item.markerKey, item.title || item.preview || "");
     }
@@ -1800,7 +1886,7 @@ export function initializeSidepanel() {
   }
 
   function supportsIndexedSearch(snapshot) {
-    return Boolean(snapshot?.hasConversation && snapshot?.conversationIndex);
+    return Boolean(snapshot?.hasConversation && snapshot?.conversationIndex && Number(snapshot.conversationIndex.count) > 0);
   }
 
   function canSearchConversation(snapshot) {
@@ -2001,7 +2087,7 @@ export function initializeSidepanel() {
 
   function filterItems(items, query) {
     if (!String(query || "").trim()) return items;
-    return items.filter((item) => matchesSearch(query, item.title || ""));
+    return items.filter((item) => matchesSearch(query, item.title || item.preview || ""));
   }
 
   function windowMarkerRenderItem(item) {
@@ -2022,6 +2108,8 @@ export function initializeSidepanel() {
         item.isExpanded,
         item.thumbnailSrc,
         item.imageCount,
+        item.branch || "",
+        item.branchTargetKey || "",
         item.markerKey && item.markerKey === state.snapshot?.activeMarkerKey,
         pinned,
         isSearchCurrent
@@ -2087,7 +2175,7 @@ export function initializeSidepanel() {
     button.dataset.markerKey = item.markerKey || "";
     button.dataset.groupKey = item.groupKey || "";
     button.dataset.foldKey = item.foldKey || "";
-    button.setAttribute("aria-label", item.ariaLabel || item.title || item.preview || "Maker");
+    button.setAttribute("aria-label", markerRowLabel(button, item, item.ariaLabel || item.title || item.preview || "Maker"));
     if (item.type === "fold") button.setAttribute("aria-expanded", String(Boolean(item.isExpanded)));
     const primaryText = item.title || item.preview || "";
     const title = button.querySelector(":scope .maker-title");
@@ -2105,6 +2193,7 @@ export function initializeSidepanel() {
       remainder?.remove();
     }
     syncWindowMarkerThumbnail(button, item);
+    syncMarkerBranchBadge(button, item, { indexed: false });
     syncMarkerPinButton(button, ["ai", "user"].includes(item.type) ? item.markerKey : "", primaryText);
   }
 
@@ -2547,7 +2636,7 @@ export function initializeSidepanel() {
         document.querySelector(".index-notice")?.remove();
         cancelIndexedLocation();
         state.markerQuery = ""; state.chapterQuery = ""; state.searchOccurrenceIndex = 0; state.chaptersOnlyPinned = false; state.searchScope = "all"; state.pinLimitRoute = "";
-        state.fullSearch = { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false };
+        state.fullSearch = { key: "", items: [], total: 0, totalOccurrences: 0, hasMore: false, loading: false, failed: false };
         window.clearTimeout(searchTimer);
         if (changedConversation) resetVirtualMarkers();
         state.treeChapters = [];

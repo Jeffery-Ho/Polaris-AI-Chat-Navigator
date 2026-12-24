@@ -1,5 +1,10 @@
 const RELEASE_NOTES = Object.freeze([
   {
+    version: "1.11.0",
+    en: { title: "Conversation branch badges, active-branch jumps, and branch-aware exports", changes: ["Branched prompts and replies now display a branch badge (such as 2/2) in the Maker list; click the badge to locate the branched message on the page.", "Editing an earlier prompt or switching branches automatically clears replaced branch items—even in Long conversation mode—so Makers with duplicate headings always jump to the branch you are reading.", "Markdown, HTML, PDF, and Handoff exports now note the saved branch path at the top and label branched turns (e.g., User · Branch 2/2)."] },
+    zh: { title: "对话分支标记、当前分支精准跳转与导出分支标注", changes: ["编辑提问或重新生成产生多分支时，Maker 列表会显示分支标记（如 2/2），点击标记即可直接定位到网页对应分叉消息。", "编辑较早的 Prompt 或切换分支后自动清理旧分支残留（含长对话模式），新旧分支包含同名标题时始终精准跳转到当前正在阅读的分支。", "导出 Markdown、HTML、PDF 与续聊上下文时，会在文档头部汇总当前保存的分支路径，并在分叉轮次标题旁明确标注（如「用户 · 分支 2/2」）。"] }
+  },
+  {
     version: "1.10.0",
     en: { title: "Quick in-page launcher, scoped search, and pinned handoff", changes: ["Added a draggable Polaris pill on supported chats showing live turn, section, and memory metrics, plus a Preferences toggle.", "Added scope filters (You / AI / Pinned) and occurrence navigation (< 1 / N >), paragraph-anchored Outline scrolling, and Free daily 1-chat long conversation trial.", "Added per-chat pinning (up to 3/chat on Free) with Pro pinned-only exports, daily Handoff/PDF trial with unlimited Pro unlock, and printable PDF layout."] },
     zh: { title: "页内快捷入口、范围检索与星标续聊上线", changes: ["支持在长对话右下角显示可拖拽的 Polaris 悬浮入口，实时呈现问答、章节与长对话优化数据，可在偏好设置中开关。", "新增提问/回答/星标筛选（均支持搜页面正文）、逐条匹配步进（< 1 / N >）、大纲段落锚点稳固防跳动，以及 Free 每日 1 次长对话模式免费体验。", "支持按对话星标（Free 每对话限 3 个，Pro 无限）、每日 1 次一键续聊上下文或打印另存为 PDF 体验，买断 Pro 解锁无限使用与「★ 仅星标」局部导出。"] }

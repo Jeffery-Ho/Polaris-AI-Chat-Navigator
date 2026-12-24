@@ -9,6 +9,21 @@
 - Before distributing the ZIPs, verify the root `manifest.json` in each browser package contains the chosen `version`. Report the version and build together.
 - A store release is not complete until the changes on `hos-mbp14` are committed, merged into `main` (running `Offline acceptance` and publishing the `Latest` GitHub Release `v<version>-build.<build>` with `Polaris-AI.zip` so the website ZIP download updates), and synced to `polaris-landing` (`site-version.json`, `index.html`, `zh/index.html`, release notes, and ECS deployment).
 
+## 490
+- Date: 2026-12-24
+- Version: 1.11.0
+- Summary: Fix branch-pruning edge cases during older backfill and delayed same-ID updates, optimize branch indicator scanning and semantic stripping, fix on-page dual-branch and AI branch badge jumps, and avoid descendant scans on outer mutation targets.
+
+## 489
+- Date: 2026-12-23
+- Version: 1.11.0
+- Summary: Restyle the milestone rating nudge after the pre-1.0 settings rating card: star icon, bold prompt, full-width accent action, and a corner close button.
+
+## 488
+- Date: 2026-12-22
+- Version: 1.11.0
+- Summary: Detect DOM conversation branch indicators (e.g. `2/2`) without polluting message text, show clickable branch badges on Makers, prune replaced branch history on prompt edits or branch switches so duplicate headings always jump to the active branch, and annotate saved branch paths and branched turns in Markdown/HTML/text exports.
+
 ## 487
 - Date: 2026-12-15
 - Version: 1.10.1

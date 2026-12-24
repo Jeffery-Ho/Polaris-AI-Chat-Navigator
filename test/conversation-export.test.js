@@ -102,3 +102,45 @@ test('Markdown export neutralizes remote resources and raw HTML while retaining 
     html.window.close();
   } finally { dom.window.close(); }
 });
+
+test('Markdown, HTML and text exports include header branch path and per-turn branch labels when branches exist', () => {
+  const dom = new JSDOM();
+  try {
+    const conversation = {
+      title: 'Architecture Review',
+      messages: [
+        { role: 'user', text: 'First prompt', markdown: 'First prompt' },
+        { role: 'assistant', text: 'First reply', markdown: '## Overview\n\nFirst reply' },
+        { role: 'user', branch: '2/2', text: 'Edited second prompt', markdown: 'Edited second prompt' },
+        { role: 'assistant', branch: '3/3', text: 'Regenerated reply', markdown: '## Overview\n\nRegenerated reply' }
+      ]
+    };
+    const enExport = buildConversationExport({ document: dom.window.document, conversation, locale: 'en' });
+    assert.match(enExport.markdown, /^# Architecture Review\n\n> Saved branch: Turn 2 User \(2\/2\) → Turn 2 Assistant \(3\/3\)\n\n## User\n\nFirst prompt/);
+    assert.match(enExport.markdown, /## User · Branch 2\/2\n\nEdited second prompt/);
+    assert.match(enExport.markdown, /## Assistant · Branch 3\/3\n+## Overview\n+Regenerated reply/);
+    assert.match(enExport.text, /^Saved branch: Turn 2 User \(2\/2\) → Turn 2 Assistant \(3\/3\)/);
+
+    const zhSingleBranch = buildConversationExport({
+      document: dom.window.document,
+      locale: 'zh',
+      conversation: {
+        title: '方案讨论',
+        messages: [
+          { role: 'user', text: '初版提问', markdown: '初版提问' },
+          { role: 'assistant', text: '初版回答', markdown: '初版回答' },
+          { role: 'user', branch: '2/2', text: '修改后的提问', markdown: '修改后的提问' },
+          { role: 'assistant', text: '新分支回答', markdown: '新分支回答' }
+        ]
+      }
+    });
+    assert.match(zhSingleBranch.markdown, /^# 方案讨论\n\n> 保存分支：第 2 轮 \(2\/2\)/);
+    assert.match(zhSingleBranch.markdown, /## 用户 · 分支 2\/2\n\n修改后的提问/);
+    const html = new JSDOM(zhSingleBranch.html);
+    assert.equal(html.window.document.querySelector('.branch-summary')?.textContent, '保存分支：第 2 轮 (2/2)');
+    assert.equal(html.window.document.querySelectorAll('section > h2')[2]?.textContent, '用户 · 分支 2/2');
+    html.window.close();
+  } finally {
+    dom.window.close();
+  }
+});

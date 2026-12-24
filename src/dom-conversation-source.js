@@ -1,4 +1,5 @@
 import { domMessageBlocks } from "./dom-message-blocks.js";
+import { readMessageBranches } from "./dom-branch-indicator.js";
 
 const SOURCE_ATTRIBUTES = ["data-message-id", "data-msg-id", "data-event-id", "data-archer-id", "data-conversation-turn-id", "data-virtual-list-item-key", "data-turn-id", "data-index"];
 // ChatGPT (2026-11) virtualizes turns without placeholders and keys them only by
@@ -136,8 +137,13 @@ export function createDOMConversationSource({ window: win, platform, readContain
     const users = new Set(userContainers);
     const candidates = [...userContainers, ...assistantContainers, ...standaloneHeadings].filter((element) => element?.isConnected);
     const elements = [...new Set(candidates)].sort((left, right) => left === right ? 0 : left.compareDocumentPosition(right) & 4 ? -1 : 1);
+    const elementBranches = readMessageBranches(elements.map((element) => ({
+      element,
+      role: users.has(element) ? "user" : "assistant"
+    })));
     const entries = elements.map((element) => {
       const role = users.has(element) ? "user" : "assistant";
+      const branch = elementBranches.get(element) || "";
       const textSelector = role === "user" && USER_BODY[platform]
         && (platform === "claude" || element.querySelector(USER_BODY[platform])) ? USER_BODY[platform] : "";
       const headings = JSON.stringify([...semanticHeadings].filter(([node]) => element.contains(node))
@@ -146,13 +152,13 @@ export function createDOMConversationSource({ window: win, platform, readContain
       const dirty = force || !mutations || mutations.some(({ target }) => target === element
         || element.contains(target) || target.contains?.(element));
       const base = nativeSourceId(element, role);
-      if (!dirty && cached?.role === role && cached.textSelector === textSelector && cached.headings === headings)
+      if (!dirty && cached?.role === role && cached.textSelector === textSelector && cached.headings === headings && cached.branch === branch)
         return { ...cached, element, base };
       const headingElements = new Map();
       // ChatGPT answers carry generated file cards with only hashed classes.
       const blocks = domMessageBlocks(element, { baseUrl: url.href, role, textSelector, inferAttachments: role === "user" || platform === "chatgpt",
         headingFor: (node) => semanticHeadings.get(node), onHeading: (block, node) => headingElements.set(block, node) });
-      const entry = { element, role, blocks, headingElements, textSelector, headings, version: ++version, base, signature: JSON.stringify([role, blocks]) };
+      const entry = { element, role, branch, blocks, headingElements, textSelector, headings, version: ++version, base, signature: JSON.stringify([role, blocks, branch]) };
       parsed.set(element, entry);
       return entry;
     }).filter((entry) => entry.blocks.length);
@@ -160,7 +166,7 @@ export function createDOMConversationSource({ window: win, platform, readContain
     assignIds(entries, scroller);
     const ids = new Map(entries.map(({ element, id }) => [element, id]));
     let currentUser = "";
-    const messages = entries.map(({ id, element, role, blocks, headingElements, version }) => {
+    const messages = entries.map(({ id, element, role, branch, blocks, headingElements, version }) => {
       if (role === "user") currentUser = id;
       let observedOwner = currentUser;
       if (assistantToUser && role === "assistant") {
@@ -176,7 +182,7 @@ export function createDOMConversationSource({ window: win, platform, readContain
         const heading = headingElements.get(block);
         if (heading) targets.set(`index:${id}:${ordinal}:0`, heading);
       });
-      return { id, role, blocks, element, targets, version, ...(replyTo !== undefined ? { replyTo } : {}) };
+      return { id, role, blocks, element, targets, version, ...(branch ? { branch } : {}), ...(replyTo !== undefined ? { replyTo } : {}) };
     });
     const scope = scroller?.parentElement || win.document;
     const earlierControl = [...scope.querySelectorAll('button, [role="button"]')].find((node) =>
@@ -209,9 +215,18 @@ export function createDOMConversationSource({ window: win, platform, readContain
       && covered.size === total && covered.has(1) && covered.has(total)
       && positions.every((node) => Number(node.getAttribute("aria-setsize")) === total)
       && !earlierControl && !historyLoading;
+    const firstElement = entries[0]?.element;
+    const hasEarlierPlaceholder = Boolean(firstElement)
+      && [...(scroller || win.document).querySelectorAll('[data-turn-id-container][data-is-intersecting="false"]')]
+        .some((node) => Boolean(node.compareDocumentPosition(firstElement) & 4));
+    const atTopPosition = !scroller
+      || (scroller.scrollTop || 0) <= 80
+      || positions[0]?.getAttribute("aria-posinset") === "1"
+      || Boolean(firstElement?.closest('[data-testid="conversation-turn-1"]'));
+    const atConversationStart = Boolean(firstElement) && !earlierControl && !historyLoading && !hasEarlierPlaceholder && atTopPosition;
     const title = win.document.title.replace(/\s*[-–|]\s*(?:Kimi|Grok|Claude|DeepSeek|豆包|通义千问|千问|腾讯元宝|Manus).*$/i, "").trim();
     return { routeKey, title, messages, scroller, loadEarlier, hasEarlier: Boolean(earlierControl), historyLoading, pendingMedia,
-      coverage: complete ? "complete" : "loaded", ...(complete ? { total } : {}) };
+      atConversationStart, coverage: complete ? "complete" : "loaded", ...(complete ? { total } : {}) };
   }
   read.reset = () => {
     route = ""; sequence = 0; nodeIds = new WeakMap(); replyOwners.clear(); nativeParts.clear();
